@@ -1055,13 +1055,213 @@ void RunFakeVoiceWorker(string mode)
                 : System.Text.Json.JsonSerializer.Serialize(new { type = "audio", id = delayedId, ok = true, wav, generationMs = received }));
             continue;
         }
-        if (mode != "echo") continue;
+        if (mode is not ("echo" or "echo-steps")) continue;
         using var request = System.Text.Json.JsonDocument.Parse(line);
         string id = request.RootElement.GetProperty("id").GetString()!;
+        long genMs = mode == "echo-steps" && request.RootElement.TryGetProperty("steps", out var stepsProp)
+            ? stepsProp.GetInt64()
+            : received;
         Console.WriteLine(request.RootElement.GetProperty("text").GetString()!.Contains("fail")
             ? System.Text.Json.JsonSerializer.Serialize(new { type = "audio", id, ok = false, error = "RuntimeError", code = "invalid_audio" })
-            : System.Text.Json.JsonSerializer.Serialize(new { type = "audio", id, ok = true, wav, generationMs = received }));
+            : System.Text.Json.JsonSerializer.Serialize(new { type = "audio", id, ok = true, wav, generationMs = genMs }));
     }
+}
+
+// --- Prompt Tuning & Context/Facts Prompt Wiring Checks ---
+Check(AIProviderDefaults.DefaultSystemPrompt.Contains("MiSide", StringComparison.Ordinal)
+    && AIProviderDefaults.DefaultSystemPrompt.Contains("non-romantic", StringComparison.OrdinalIgnoreCase)
+    && AIProviderDefaults.DefaultSystemPrompt.Contains("140", StringComparison.Ordinal)
+    && AIProviderDefaults.DefaultSystemPrompt.Contains("cannot observe", StringComparison.OrdinalIgnoreCase),
+    "default prompt enforces literal MiSide, non-romantic tone, brevity, and observation honesty");
+Check(AIProviderDefaults.PlayfulSystemPrompt.Contains("MiSide", StringComparison.Ordinal)
+    && AIProviderDefaults.CaringSystemPrompt.Contains("MiSide", StringComparison.Ordinal),
+    "secondary presets also enforce literal MiSide");
+
+var basePromptOnlyJson = AIChatClient.BuildRequestJson("hi", ollamaConfig);
+using (var baseDoc = System.Text.Json.JsonDocument.Parse(basePromptOnlyJson))
+{
+    var msgs = baseDoc.RootElement.GetProperty("messages");
+    Check(msgs.GetArrayLength() == 2
+        && msgs[0].GetProperty("role").GetString() == "system"
+        && msgs[0].GetProperty("content").GetString() == "System prompt"
+        && msgs[1].GetProperty("role").GetString() == "user",
+        "null context and facts leave system prompt byte-identical");
+}
+
+var ctxSnap = new GameContextSnapshot(
+    ContextValue.Known("Scene 3 - WeTogether"),
+    ContextValue.Known("Kitchen"),
+    1,
+    1.5f);
+string formattedCtx = GameContextPromptFormatter.Format(ctxSnap);
+string factsJson = ConversationMemoryStore.FormatFactsJson(new[] { new MemoryFact("player_name", "Alex") });
+string contextPayload = AIChatClient.BuildRequestJson("where are we?", ollamaConfig, null, formattedCtx, factsJson);
+using (var ctxDoc = System.Text.Json.JsonDocument.Parse(contextPayload))
+{
+    var msgs = ctxDoc.RootElement.GetProperty("messages");
+    int systemCount = msgs.EnumerateArray().Count(m => m.GetProperty("role").GetString() == "system");
+    string sysText = msgs[0].GetProperty("content").GetString() ?? "";
+    Check(systemCount == 1
+        && msgs[0].GetProperty("role").GetString() == "system"
+        && sysText.Contains("<player_facts_json>", StringComparison.Ordinal)
+        && sysText.Contains("Alex", StringComparison.Ordinal)
+        && sysText.Contains("<game_context_json>", StringComparison.Ordinal)
+        && sysText.Contains("Kitchen", StringComparison.Ordinal),
+        "context and facts are embedded inside a single system message");
+}
+
+// --- Persistent Conversation Memory & History Restoration Checks ---
+string testTempRoot = Path.Combine(Path.GetFullPath(AppContext.BaseDirectory), "..", "..", "..", "..", "..", "local", "voice", "tmp", "mitaai-inputchecks-" + Guid.NewGuid().ToString("N"));
+if (!Directory.Exists(Path.Combine(Path.GetFullPath(AppContext.BaseDirectory), "..", "..", "..", "..", "..", "local", "voice")))
+{
+    testTempRoot = Path.Combine(Path.GetTempPath(), "mitaai-inputchecks-" + Guid.NewGuid().ToString("N"));
+}
+Directory.CreateDirectory(testTempRoot);
+try
+{
+    Check(ConversationMemoryStore.TryExtractPlayerFact("Hi, my name is Alex!", out var enFact)
+        && enFact.Key == "player_name" && enFact.Value == "Alex",
+        "extracts English player name");
+    Check(ConversationMemoryStore.TryExtractPlayerFact("Привет, меня зовут Саша.", out var ruFact)
+        && ruFact.Key == "player_name" && ruFact.Value == "Саша",
+        "extracts Russian player name");
+    Check(!ConversationMemoryStore.TryExtractPlayerFact("My name is not important", out _),
+        "rejects common non-name words");
+    Check(!ConversationMemoryStore.TryExtractPlayerFact("My name is \"bad\"", out _),
+        "rejects quoted injection attempt");
+
+    string memoryFile = Path.Combine(testTempRoot, "MitaAI", "conversation-memory.json");
+    var memLogs = new List<string>();
+    var store = new ConversationMemoryStore(memoryFile, msg => memLogs.Add(msg));
+
+    var memClient = new AIChatClient();
+    for (int i = 0; i < 105; i++)
+    {
+        memClient.AddTurn("user", $"Message {i}");
+        memClient.AddTurn("assistant", $"Reply {i}");
+    }
+    Check(store.RecordTurnAndSave("My name is Alex", "Nice to meet you!", memClient.SessionHistory),
+        "memory store saves turn and extracted fact");
+    Check(!File.Exists(memoryFile + ".tmp"), "atomic save leaves no .tmp file");
+    byte[] rawBytes = File.ReadAllBytes(memoryFile);
+    Check(!(rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF),
+        "memory file written as UTF-8 without BOM");
+
+    var reloadedStore = new ConversationMemoryStore(memoryFile, msg => memLogs.Add(msg));
+    var loadedData = reloadedStore.Load();
+    Check(loadedData.SchemaVersion == 1
+        && loadedData.Turns.Count == ConversationMemoryStore.MaxSavedTurns
+        && loadedData.PlayerFacts.Count == 1
+        && loadedData.PlayerFacts[0].Value == "Alex",
+        "memory store reloads facts and caps turns at MaxSavedTurns");
+
+    var restoredClient = new AIChatClient();
+    restoredClient.RestoreHistory(loadedData.Turns, maxPromptTurns: 4);
+    Check(restoredClient.SessionHistory.Count == ConversationMemoryStore.MaxSavedTurns
+        && restoredClient.History.Count == 4,
+        "RestoreHistory restores full session history and caps prompt history");
+    restoredClient.RefreshPromptHistoryFromSession(maxPromptTurns: 6);
+    Check(restoredClient.History.Count == 6
+        && restoredClient.SessionHistory.Count == ConversationMemoryStore.MaxSavedTurns,
+        "RefreshPromptHistoryFromSession preserves session across scene changes");
+
+    // Corrupt file recovery
+    File.WriteAllText(memoryFile, "{not valid json");
+    var corruptRecovered = new ConversationMemoryStore(memoryFile, msg => memLogs.Add(msg)).Load();
+    Check(corruptRecovered.Turns.Count == 0
+        && File.Exists(memoryFile + ".corrupt")
+        && memLogs.Any(l => l.Contains("MITAAI_MEMORY_LOAD_RECOVERED")),
+        "corrupt memory file moves to .corrupt backup without throwing");
+    Check(store.Save(new[] { new ChatTurn("user", "hello") }, new[] { new MemoryFact("player_name", "Sam") }),
+        "save succeeds cleanly after corrupt recovery");
+
+    store.Clear();
+    Check(!File.Exists(memoryFile) && !File.Exists(memoryFile + ".tmp") && !File.Exists(memoryFile + ".corrupt"),
+        "Clear removes memory, tmp, and corrupt files");
+
+    // --- LauncherConfigFile Multi-Section INI & Culture Checks ---
+    var prevCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+    try
+    {
+        System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("ru-RU");
+        Check(MitaAI.Launcher.LauncherConfigFile.FormatVolume(80) == "0.8",
+            "FormatVolume uses invariant decimal separator under comma-decimal culture");
+    }
+    finally
+    {
+        System.Threading.Thread.CurrentThread.CurrentCulture = prevCulture;
+    }
+
+    string[] existingIni = new[]
+    {
+        "# Comment preserved",
+        "[AI]",
+        "Provider = Groq",
+        "Temperature = 0.7",
+        "",
+        "[Voice]",
+        "Enabled = true",
+        "ProjectDirectory = D:\\MitaAI",
+        "",
+        "[Memory]",
+        "Enabled = true",
+        "MaxLoadedPromptTurns = 6",
+        "",
+        "[Interaction]",
+        "Key = E"
+    };
+    var updates = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["AI"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Provider"] = "Gemini" },
+        ["Voice"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Enabled"] = "false",
+            ["Volume"] = "0.65",
+            ["Steps"] = "16"
+        },
+        ["Context"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["IncludeInPrompt"] = "true" },
+        ["Memory"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Enabled"] = "true" }
+    };
+    var updatedIni = MitaAI.Launcher.LauncherConfigFile.UpdateIniLines(existingIni, updates);
+    var parsedIni = MitaAI.Launcher.LauncherConfigFile.ReadSectionValues(updatedIni);
+    Check(updatedIni[0] == "# Comment preserved"
+        && MitaAI.Launcher.LauncherConfigFile.TryGetValue(parsedIni, "AI", "Temperature", out string tempVal) && tempVal == "0.7"
+        && MitaAI.Launcher.LauncherConfigFile.TryGetValue(parsedIni, "Voice", "ProjectDirectory", out string projVal) && projVal == "D:\\MitaAI"
+        && MitaAI.Launcher.LauncherConfigFile.TryGetValue(parsedIni, "Interaction", "Key", out string keyVal) && keyVal == "E"
+        && MitaAI.Launcher.LauncherConfigFile.TryGetValue(parsedIni, "Memory", "MaxLoadedPromptTurns", out string mptVal) && mptVal == "6",
+        "LauncherConfigFile preserves comments and unmanaged keys across sections");
+    Check(!MitaAI.Launcher.LauncherConfigFile.ParseBool(parsedIni, "Voice", "Enabled", true)
+        && MitaAI.Launcher.LauncherConfigFile.ParseBool(parsedIni, "Memory", "Enabled", false)
+        && MitaAI.Launcher.LauncherConfigFile.ParseInt(parsedIni, "Voice", "Steps", 32) == 16
+        && MitaAI.Launcher.LauncherConfigFile.ParseBool(parsedIni, "Context", "IncludeInPrompt", false),
+        "LauncherConfigFile updates [Voice] Enabled separately from [Memory] Enabled and adds missing sections");
+}
+finally
+{
+    try { if (Directory.Exists(testTempRoot)) Directory.Delete(testTempRoot, recursive: true); } catch { }
+}
+
+// --- Configurable F5 Voice Steps Checks ---
+Check(LocalVoiceClient.NormalizeSteps(32) == 32
+    && LocalVoiceClient.NormalizeSteps(24) == 24
+    && LocalVoiceClient.NormalizeSteps(16) == 16
+    && LocalVoiceClient.NormalizeSteps(0) == 32
+    && LocalVoiceClient.NormalizeSteps(20) == 32
+    && LocalVoiceClient.NormalizeSteps(64) == 32,
+    "LocalVoiceClient.NormalizeSteps accepts 16/24/32 and falls back to 32");
+
+using (var stepClient = new LocalVoiceClient(_ => { }, new VoiceWorkerOptions
+{
+    CreateStartInfo = _ => FakeWorker("echo-steps")
+}))
+{
+    stepClient.EnsureStarted(".");
+    Check(stepClient.WaitUntilReadyAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(), "echo-steps fake worker starts");
+    var r16 = stepClient.SynthesizeAsync("Привет", CancellationToken.None, steps: 16).GetAwaiter().GetResult();
+    var rInvalid = stepClient.SynthesizeAsync("Привет", CancellationToken.None, steps: 99).GetAwaiter().GetResult();
+    Check(r16.Audio != null && r16.GenerationMs == 16
+        && rInvalid.Audio != null && rInvalid.GenerationMs == 32,
+        "LocalVoiceClient transmits normalized steps over stdio JSON IPC");
 }
 
 Console.WriteLine($"PASS: {checks} managed composer/visibility/lease/template/turn/screen/ai/voice checks (Unity boundary stubbed). Gameplay remains a manual gate.");

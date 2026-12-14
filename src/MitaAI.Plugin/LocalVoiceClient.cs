@@ -24,7 +24,10 @@ internal sealed record VoiceWorkerOptions
 
 internal sealed class LocalVoiceClient : IDisposable
 {
+    internal const int DefaultSteps = 32;
     private static readonly Regex SafeCode = new("^[A-Za-z][A-Za-z0-9_]{0,63}$", RegexOptions.CultureInvariant);
+
+    internal static int NormalizeSteps(int steps) => steps is 16 or 24 or 32 ? steps : DefaultSteps;
     private readonly object sync = new();
     private readonly Action<string> log;
     private readonly VoiceWorkerOptions options;
@@ -143,11 +146,12 @@ internal sealed class LocalVoiceClient : IDisposable
         catch { StopOwned(owned, "startup-timeout"); }
     }
 
-    internal async Task<VoiceResult> SynthesizeAsync(string text, CancellationToken cancellationToken)
+    internal async Task<VoiceResult> SynthesizeAsync(string text, CancellationToken cancellationToken, int steps = DefaultSteps)
     {
         Process owned;
         TaskCompletionSource<VoiceResult> completion;
         string id;
+        int normalizedSteps = NormalizeSteps(steps);
         lock (sync)
         {
             if (disposed || !IsReady || process == null) return new(null, "warming-or-unavailable");
@@ -167,7 +171,7 @@ internal sealed class LocalVoiceClient : IDisposable
             submitted = true;
             // The deadline runs from submission and still applies after the caller abandons the request.
             _ = WatchSynthesis(owned, completion.Task);
-            await owned.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { id, text })).ConfigureAwait(false);
+            await owned.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { id, text, steps = normalizedSteps })).ConfigureAwait(false);
             await owned.StandardInput.FlushAsync().ConfigureAwait(false);
             return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }

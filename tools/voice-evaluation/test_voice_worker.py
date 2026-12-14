@@ -124,6 +124,36 @@ class ProtocolChecks(unittest.TestCase):
         self.assertFalse(result["ok"])
         engine.synthesize.assert_not_called()
 
+    def test_request_steps_default_and_valid_overrides(self):
+        engine = unittest.mock.Mock()
+        engine.synthesize.return_value = b"wave fixture"
+        requests = [
+            {"id": "a" * 32, "text": "Привет"},
+            {"id": "b" * 32, "text": "Привет", "steps": 24},
+            {"id": "c" * 32, "text": "Привет", "steps": 16},
+        ]
+        source = io.StringIO("".join(json.dumps(req) + "\n" for req in requests))
+        output = io.StringIO()
+        worker.serve(source, output, engine)
+        messages = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertTrue(all(msg["ok"] for msg in messages[1:]))
+        self.assertEqual(engine.synthesize.call_args_list[0], unittest.mock.call("Привет"))
+        self.assertEqual(engine.synthesize.call_args_list[1], unittest.mock.call("Привет", steps=24))
+        self.assertEqual(engine.synthesize.call_args_list[2], unittest.mock.call("Привет", steps=16))
+
+    def test_invalid_request_steps_rejected_without_calling_engine(self):
+        for bad_steps in (0, 20, 64, "16", True, False, None):
+            with self.subTest(steps=bad_steps):
+                engine = unittest.mock.Mock()
+                output = io.StringIO()
+                payload = json.dumps({"id": "a" * 32, "text": "Привет", "steps": bad_steps}) + "\n"
+                worker.serve(io.StringIO(payload), output, engine)
+                result = json.loads(output.getvalue().splitlines()[1])
+                self.assertEqual(result["id"], "a" * 32)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], "invalid_steps")
+                engine.synthesize.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

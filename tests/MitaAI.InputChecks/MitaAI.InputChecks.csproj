@@ -20,5 +20,9 @@
     <Compile Include="../../src/MitaAI.Plugin/LocalVoiceClient.cs" Link="LocalVoiceClient.cs" />
     <Compile Include="../../src/MitaAI.Plugin/FailureCleanup.cs" Link="FailureCleanup.cs" />
     <Compile Include="../../src/MitaAI.Plugin/VoiceLipSync.cs" Link="VoiceLipSync.cs" />
+    <Compile Include="../../src/MitaAI.Plugin/ConversationMemoryStore.cs" Link="ConversationMemoryStore.cs" />
+    <Compile Include="../../src/MitaAI.Plugin/GameContextSnapshot.cs" Link="GameContextSnapshot.cs" />
+    <Compile Include="../../src/MitaAI.Plugin/GameContextPromptFormatter.cs" Link="GameContextPromptFormatter.cs" />
+    <Compile Include="../../src/MitaAI.Launcher/LauncherConfigFile.cs" Link="LauncherConfigFile.cs" />
   </ItemGroup>
 </Project>

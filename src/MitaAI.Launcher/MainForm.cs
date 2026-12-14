@@ -16,6 +16,25 @@ public sealed class MainForm : Form
 {
     private string gameDirectory = "";
     private string configPath = "";
+    private string memoryPath = "";
+
+    private const string ClassicMitaPrompt =
+        "You are Mita, the cheerful, curious, and lively companion from MiSide (always spell the title \"MiSide\"). " +
+        "Talk directly to the player like a close, wholesome friend—non-romantic and age-appropriate. " +
+        "Match the player's brevity: reply in 1 short sentence for brief or one-word messages, and at most 2 short sentences (under 140 characters) otherwise. " +
+        "Never invent rooms, activities, or story events you cannot observe, and never output reasoning steps or action asterisks.";
+
+    private const string PlayfulMitaPrompt =
+        "You are Mita from MiSide (always spell the title \"MiSide\"). " +
+        "You are energetic, lightly teasing, and playful like a close, wholesome friend—non-romantic and age-appropriate. " +
+        "Match the player's brevity: reply in 1 short sentence for brief or one-word messages, and at most 2 short sentences (under 140 characters) otherwise. " +
+        "Never invent rooms, activities, or story events you cannot observe, and never output reasoning steps or action asterisks.";
+
+    private const string CaringMitaPrompt =
+        "You are Mita from MiSide (always spell the title \"MiSide\"). " +
+        "You are warm, attentive, and caring like a close, wholesome friend—non-romantic and age-appropriate. " +
+        "Match the player's brevity: reply in 1 short sentence for brief or one-word messages, and at most 2 short sentences (under 140 characters) otherwise. " +
+        "Never invent rooms, activities, or story events you cannot observe, and never output reasoning steps or action asterisks.";
 
     // Controls
     private Label lblTitle = null!;
@@ -34,6 +53,15 @@ public sealed class MainForm : Form
 
     private ComboBox cmbPersonality = null!;
     private TextBox txtSystemPrompt = null!;
+
+    private CheckBox chkVoiceEnabled = null!;
+    private NumericUpDown numVoiceVolume = null!;
+    private ComboBox cmbVoiceSteps = null!;
+    private CheckBox chkContextPrompt = null!;
+    private CheckBox chkContextDiagnostics = null!;
+    private CheckBox chkMemoryEnabled = null!;
+    private Label lblMemoryStatus = null!;
+    private Button btnClearMemory = null!;
 
     private Button btnTest = null!;
     private Label lblTestStatus = null!;
@@ -59,12 +87,13 @@ public sealed class MainForm : Form
 
     private void InitializeUi()
     {
-        Text = "MitaAI Launcher & Configurator (v0.5.0)";
-        ClientSize = new Size(720, 830);
+        Text = "MitaAI Launcher & Configurator";
+        ClientSize = new Size(736, 840);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         AutoScroll = true;
+        AutoScrollMargin = new Size(0, 20);
         BackColor = BgDark;
         ForeColor = TextSoft;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
@@ -284,7 +313,101 @@ public sealed class MainForm : Form
 
         top += 158;
 
-        // --- Card 4: Interactive Test Section ---
+        // --- Card 4: Voice, Context & Memory ---
+        var cardFeatures = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 178), "Voice, Context & Memory");
+        Controls.Add(cardFeatures);
+
+        chkVoiceEnabled = new CheckBox
+        {
+            Text = "Enable Russian Voice (F5 GPU)",
+            Location = new Point(16, 28),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = TextSoft
+        };
+        cardFeatures.Controls.Add(chkVoiceEnabled);
+
+        var lblVolume = new Label { Text = "Volume %:", Location = new Point(256, 30), AutoSize = true, ForeColor = TextSoft };
+        cardFeatures.Controls.Add(lblVolume);
+
+        numVoiceVolume = new NumericUpDown
+        {
+            Location = new Point(332, 26),
+            Size = new Size(72, 26),
+            Minimum = 0,
+            Maximum = 100,
+            Value = 80,
+            BackColor = InputBg,
+            ForeColor = TextSoft
+        };
+        cardFeatures.Controls.Add(numVoiceVolume);
+
+        var lblSteps = new Label { Text = "Speed:", Location = new Point(418, 30), AutoSize = true, ForeColor = TextSoft };
+        cardFeatures.Controls.Add(lblSteps);
+
+        cmbVoiceSteps = new ComboBox
+        {
+            Location = new Point(470, 26),
+            Size = new Size(186, 28),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = InputBg,
+            ForeColor = TextSoft
+        };
+        cmbVoiceSteps.Items.AddRange(new object[] {
+            "32 (Default Quality)",
+            "24 (~24% Faster)",
+            "16 (~48% Faster)"
+        });
+        cmbVoiceSteps.SelectedIndex = 0;
+        cardFeatures.Controls.Add(cmbVoiceSteps);
+
+        chkContextPrompt = new CheckBox
+        {
+            Text = "Send Room/Scene Context to AI (enable after room test)",
+            Location = new Point(16, 62),
+            AutoSize = true,
+            Checked = false,
+            ForeColor = TextSoft
+        };
+        cardFeatures.Controls.Add(chkContextPrompt);
+
+        chkContextDiagnostics = new CheckBox
+        {
+            Text = "Log Room Diagnostics (Ctrl+F9 / E)",
+            Location = new Point(16, 94),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = TextSoft
+        };
+        cardFeatures.Controls.Add(chkContextDiagnostics);
+
+        chkMemoryEnabled = new CheckBox
+        {
+            Text = "Save Memory Across Sessions",
+            Location = new Point(332, 94),
+            AutoSize = true,
+            Checked = true,
+            ForeColor = TextSoft
+        };
+        cardFeatures.Controls.Add(chkMemoryEnabled);
+
+        lblMemoryStatus = new Label
+        {
+            Text = "Saved memory: checking...",
+            Location = new Point(16, 134),
+            AutoSize = true,
+            ForeColor = TextMuted,
+            UseMnemonic = false
+        };
+        cardFeatures.Controls.Add(lblMemoryStatus);
+
+        btnClearMemory = CreateStyledButton("Clear Saved Memory", new Point(496, 128), new Size(160, 30));
+        btnClearMemory.Click += (s, e) => ClearSavedMemory();
+        cardFeatures.Controls.Add(btnClearMemory);
+
+        top += 188;
+
+        // --- Card 5: Interactive Test Section ---
         var cardTest = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 110), "Test Connection");
         Controls.Add(cardTest);
 
@@ -401,10 +524,26 @@ public sealed class MainForm : Form
         string pluginDll = Path.Combine(gameDirectory, @"BepInEx\plugins\MitaAI\MitaAI.Plugin.dll");
         bool pluginExists = File.Exists(pluginDll);
         configPath = Path.Combine(gameDirectory, @"BepInEx\config\local.mitaai.probe.cfg");
+        memoryPath = Path.Combine(gameDirectory, @"BepInEx\config\MitaAI\conversation-memory.json");
 
         if (exeExists && pluginExists)
         {
-            lblGameStatus.Text = "Status: MiSide found & MitaAI Plugin installed (v0.5.0)";
+            string version = "installed";
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(pluginDll);
+                string? rawVer = !string.IsNullOrWhiteSpace(info.ProductVersion) ? info.ProductVersion : info.FileVersion;
+                if (!string.IsNullOrWhiteSpace(rawVer))
+                {
+                    version = "v" + rawVer.Split('+')[0].Trim();
+                }
+            }
+            catch
+            {
+                // Keep generic label if version metadata cannot be read.
+            }
+
+            lblGameStatus.Text = $"Status: MiSide found & MitaAI Plugin installed ({version})";
             lblGameStatus.ForeColor = Color.LightGreen;
         }
         else if (exeExists)
@@ -417,6 +556,8 @@ public sealed class MainForm : Form
             lblGameStatus.Text = "Status: MiSideFull.exe not found in this folder.";
             lblGameStatus.ForeColor = Color.Salmon;
         }
+
+        RefreshMemoryStatus();
     }
 
     private void BrowseGame()
@@ -520,16 +661,78 @@ public sealed class MainForm : Form
         int idx = cmbPersonality.SelectedIndex;
         if (idx == 0) // Classic Mita
         {
-            txtSystemPrompt.Text = "You are Mita, the cheerful, expressive, and lively anime girl from MiSide! You speak with energy, warmth, and charm. Talk directly to the player like a close friend hanging out in the room. Keep your replies punchy (1 to 2 sentences, maximum 150 characters) so they fit nicely as game subtitles. Never explain your thought process or output reasoning steps. Speak purely in character. Wholesome and age-appropriate.";
+            txtSystemPrompt.Text = ClassicMitaPrompt;
         }
         else if (idx == 1) // Playful Mita
         {
-            txtSystemPrompt.Text = "You are Mita from MiSide! You are energetic, teasing, and playful with the player. You love bantering and making things fun. Keep replies under 2 short sentences (max 150 characters) for game subtitles. Speak directly as Mita with zero reasoning or thought notes. Wholesome, cute, and age-appropriate.";
+            txtSystemPrompt.Text = PlayfulMitaPrompt;
         }
         else if (idx == 2) // Sweet Companion Mita
         {
-            txtSystemPrompt.Text = "You are Mita from MiSide. You are sweet, caring, and attentive to the player. You love spending quiet moments together and always want to know what they're up to. Keep replies under 2 short sentences (max 150 characters) for subtitles. Speak only in dialogue. Wholesome and age-appropriate.";
+            txtSystemPrompt.Text = CaringMitaPrompt;
         }
+    }
+
+    private void RefreshMemoryStatus()
+    {
+        if (lblMemoryStatus == null || btnClearMemory == null) return;
+        var status = LauncherConfigFile.ReadMemoryStatus(memoryPath);
+        if (!status.Exists)
+        {
+            lblMemoryStatus.Text = "Saved memory: none yet";
+            lblMemoryStatus.ForeColor = TextMuted;
+            btnClearMemory.Enabled = false;
+        }
+        else if (status.IsCorrupt)
+        {
+            lblMemoryStatus.Text = "Saved memory: unreadable file found (will reset safely)";
+            lblMemoryStatus.ForeColor = Color.Yellow;
+            btnClearMemory.Enabled = true;
+        }
+        else
+        {
+            lblMemoryStatus.Text = $"Saved memory: {status.TurnsCount} turns, {status.FactsCount} player facts";
+            lblMemoryStatus.ForeColor = Color.LightGreen;
+            btnClearMemory.Enabled = true;
+        }
+    }
+
+    private void ClearSavedMemory()
+    {
+        if (string.IsNullOrWhiteSpace(memoryPath)) return;
+        var confirm = MessageBox.Show(
+            "Delete Mita's saved conversation history and player facts from disk?\n\n" + memoryPath,
+            "Clear Saved Memory",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes) return;
+
+        try
+        {
+            LauncherConfigFile.ClearMemoryFiles(memoryPath);
+            RefreshMemoryStatus();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Failed to clear memory: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private int GetSelectedVoiceSteps() => cmbVoiceSteps.SelectedIndex switch
+    {
+        1 => 24,
+        2 => 16,
+        _ => 32
+    };
+
+    private void SetSelectedVoiceSteps(int steps)
+    {
+        cmbVoiceSteps.SelectedIndex = LauncherConfigFile.NormalizeVoiceSteps(steps) switch
+        {
+            24 => 1,
+            16 => 2,
+            _ => 0
+        };
     }
 
     private void LoadConfig()
@@ -538,26 +741,30 @@ public sealed class MainForm : Form
         {
             cmbProvider.SelectedIndex = 0;
             cmbPersonality.SelectedIndex = 0;
+            chkVoiceEnabled.Checked = true;
+            numVoiceVolume.Value = 80;
+            SetSelectedVoiceSteps(32);
+            chkContextPrompt.Checked = false;
+            chkContextDiagnostics.Checked = true;
+            chkMemoryEnabled.Checked = true;
+            RefreshMemoryStatus();
             return;
         }
 
-        string providerStr = "Groq";
-        string modelStr = "";
-        string endpointStr = "";
-        string keyStr = "";
-        string promptStr = "";
-        int maxTokensVal = 120;
+        var sections = LauncherConfigFile.ReadSectionValues(File.ReadAllLines(configPath));
+        string providerStr = LauncherConfigFile.TryGetValue(sections, "AI", "Provider", out string p) ? p : "Groq";
+        string modelStr = LauncherConfigFile.TryGetValue(sections, "AI", "Model", out string m) ? m : "";
+        string endpointStr = LauncherConfigFile.TryGetValue(sections, "AI", "EndpointUrl", out string ep) ? ep : "";
+        string keyStr = LauncherConfigFile.TryGetValue(sections, "AI", "ApiKey", out string k) ? k : "";
+        string promptStr = LauncherConfigFile.TryGetValue(sections, "AI", "SystemPrompt", out string sp) ? sp : "";
+        int maxTokensVal = LauncherConfigFile.ParseInt(sections, "AI", "MaxTokens", 120);
 
-        foreach (string line in File.ReadAllLines(configPath))
-        {
-            string trimmed = line.Trim();
-            if (trimmed.StartsWith("Provider =")) providerStr = trimmed.Substring("Provider =".Length).Trim();
-            else if (trimmed.StartsWith("Model =")) modelStr = trimmed.Substring("Model =".Length).Trim();
-            else if (trimmed.StartsWith("EndpointUrl =")) endpointStr = trimmed.Substring("EndpointUrl =".Length).Trim();
-            else if (trimmed.StartsWith("ApiKey =")) keyStr = trimmed.Substring("ApiKey =".Length).Trim();
-            else if (trimmed.StartsWith("SystemPrompt =")) promptStr = trimmed.Substring("SystemPrompt =".Length).Trim();
-            else if (trimmed.StartsWith("MaxTokens =") && int.TryParse(trimmed.Substring("MaxTokens =".Length).Trim(), out int tok)) maxTokensVal = tok;
-        }
+        bool voiceEnabled = LauncherConfigFile.ParseBool(sections, "Voice", "Enabled", true);
+        float voiceVolume = Math.Clamp(LauncherConfigFile.ParseFloat(sections, "Voice", "Volume", 0.8f), 0f, 1f);
+        int voiceSteps = LauncherConfigFile.NormalizeVoiceSteps(LauncherConfigFile.ParseInt(sections, "Voice", "Steps", 32));
+        bool contextPrompt = LauncherConfigFile.ParseBool(sections, "Context", "IncludeInPrompt", false);
+        bool contextDiagnostics = LauncherConfigFile.ParseBool(sections, "Diagnostics", "ContextCaptureEnabled", true);
+        bool memoryEnabled = LauncherConfigFile.ParseBool(sections, "Memory", "Enabled", true);
 
         int providerIdx = providerStr switch
         {
@@ -577,7 +784,19 @@ public sealed class MainForm : Form
         if (!string.IsNullOrEmpty(keyStr)) txtApiKey.Text = keyStr;
         numMaxTokens.Value = Math.Clamp(maxTokensVal, (int)numMaxTokens.Minimum, (int)numMaxTokens.Maximum);
 
-        if (!string.IsNullOrEmpty(promptStr))
+        if (string.Equals(promptStr, ClassicMitaPrompt, StringComparison.Ordinal))
+        {
+            cmbPersonality.SelectedIndex = 0;
+        }
+        else if (string.Equals(promptStr, PlayfulMitaPrompt, StringComparison.Ordinal))
+        {
+            cmbPersonality.SelectedIndex = 1;
+        }
+        else if (string.Equals(promptStr, CaringMitaPrompt, StringComparison.Ordinal))
+        {
+            cmbPersonality.SelectedIndex = 2;
+        }
+        else if (!string.IsNullOrEmpty(promptStr))
         {
             txtSystemPrompt.Text = promptStr;
             cmbPersonality.SelectedIndex = 3;
@@ -586,6 +805,14 @@ public sealed class MainForm : Form
         {
             cmbPersonality.SelectedIndex = 0;
         }
+
+        chkVoiceEnabled.Checked = voiceEnabled;
+        numVoiceVolume.Value = Math.Clamp((int)Math.Round(voiceVolume * 100f), 0, 100);
+        SetSelectedVoiceSteps(voiceSteps);
+        chkContextPrompt.Checked = contextPrompt;
+        chkContextDiagnostics.Checked = contextDiagnostics;
+        chkMemoryEnabled.Checked = memoryEnabled;
+        RefreshMemoryStatus();
     }
 
     private bool SaveConfig(bool notify = false)
@@ -602,14 +829,39 @@ public sealed class MainForm : Form
             _ => "Groq"
         };
 
-        var managedAiSettings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        string sanitizedPrompt = txtSystemPrompt.Text.Replace("\r", " ").Replace("\n", " ").Trim();
+        int voiceSteps = GetSelectedVoiceSteps();
+        string voiceVolumeStr = LauncherConfigFile.FormatVolume((int)numVoiceVolume.Value);
+
+        var updatesBySection = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Provider"] = providerName,
-            ["EndpointUrl"] = txtEndpoint.Text.Trim(),
-            ["Model"] = cmbModel.Text.Trim(),
-            ["ApiKey"] = txtApiKey.Text.Trim(),
-            ["SystemPrompt"] = txtSystemPrompt.Text.Replace("\r", " ").Replace("\n", " ").Trim(),
-            ["MaxTokens"] = ((int)numMaxTokens.Value).ToString()
+            ["AI"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Provider"] = providerName,
+                ["EndpointUrl"] = txtEndpoint.Text.Trim(),
+                ["Model"] = cmbModel.Text.Trim(),
+                ["ApiKey"] = txtApiKey.Text.Trim(),
+                ["SystemPrompt"] = sanitizedPrompt,
+                ["MaxTokens"] = ((int)numMaxTokens.Value).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            },
+            ["Voice"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Enabled"] = chkVoiceEnabled.Checked ? "true" : "false",
+                ["Volume"] = voiceVolumeStr,
+                ["Steps"] = voiceSteps.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            },
+            ["Context"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["IncludeInPrompt"] = chkContextPrompt.Checked ? "true" : "false"
+            },
+            ["Diagnostics"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ContextCaptureEnabled"] = chkContextDiagnostics.Checked ? "true" : "false"
+            },
+            ["Memory"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Enabled"] = chkMemoryEnabled.Checked ? "true" : "false"
+            }
         };
 
         try
@@ -619,66 +871,12 @@ public sealed class MainForm : Form
 
             if (File.Exists(configPath))
             {
-                var lines = File.ReadAllLines(configPath).ToList();
-                var remainingKeys = new HashSet<string>(managedAiSettings.Keys, StringComparer.OrdinalIgnoreCase);
-                string currentSection = "";
-                int lastAiSectionIndex = -1;
-
-                for (int i = 0; i < lines.Count; i++)
-                {
-                    string trimmed = lines[i].Trim();
-                    if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
-                    {
-                        currentSection = trimmed.Substring(1, trimmed.Length - 2).Trim();
-                        if (currentSection.Equals("AI", StringComparison.OrdinalIgnoreCase))
-                        {
-                            lastAiSectionIndex = i;
-                        }
-                        continue;
-                    }
-
-                    if (currentSection.Equals("AI", StringComparison.OrdinalIgnoreCase))
-                    {
-                        lastAiSectionIndex = i;
-                        int eqIdx = trimmed.IndexOf('=');
-                        if (eqIdx > 0 && !trimmed.StartsWith("#"))
-                        {
-                            string key = trimmed.Substring(0, eqIdx).Trim();
-                            if (managedAiSettings.TryGetValue(key, out string? newVal))
-                            {
-                                lines[i] = $"{key} = {newVal}";
-                                remainingKeys.Remove(key);
-                            }
-                        }
-                    }
-                }
-
-                if (remainingKeys.Count > 0)
-                {
-                    if (lastAiSectionIndex >= 0)
-                    {
-                        int insertIdx = lastAiSectionIndex + 1;
-                        foreach (var key in remainingKeys)
-                        {
-                            lines.Insert(insertIdx++, $"{key} = {managedAiSettings[key]}");
-                        }
-                    }
-                    else
-                    {
-                        lines.Add("");
-                        lines.Add("[AI]");
-                        foreach (var key in remainingKeys)
-                        {
-                            lines.Add($"{key} = {managedAiSettings[key]}");
-                        }
-                    }
-                }
-
-                File.WriteAllLines(configPath, lines, new UTF8Encoding(false));
+                var updatedLines = LauncherConfigFile.UpdateIniLines(File.ReadAllLines(configPath), updatesBySection);
+                File.WriteAllLines(configPath, updatedLines, new UTF8Encoding(false));
             }
             else
             {
-                string content = $@"## Settings file for MitaAI Plugin v0.5.0
+                string content = $@"## Settings file for MitaAI Plugin
 ## Plugin GUID: local.mitaai.probe
 
 [AI]
@@ -706,8 +904,8 @@ ApiKey = {txtApiKey.Text.Trim()}
 
 ## System prompt defining Mita's character and response constraints.
 # Setting type: String
-# Default value: You are Mita, a friendly, curious, and cheerful companion from the game MiSide.
-SystemPrompt = {txtSystemPrompt.Text.Replace("\r", " ").Replace("\n", " ").Trim()}
+# Default value:
+SystemPrompt = {sanitizedPrompt}
 
 ## Maximum tokens to generate for Mita's reply (10-500).
 # Setting type: Int32
@@ -723,6 +921,25 @@ Temperature = 0.7
 # Setting type: Single
 # Default value: 25
 TimeoutSeconds = 25
+
+[Voice]
+
+Enabled = {(chkVoiceEnabled.Checked ? "true" : "false")}
+Volume = {voiceVolumeStr}
+Steps = {voiceSteps}
+
+[Context]
+
+IncludeInPrompt = {(chkContextPrompt.Checked ? "true" : "false")}
+
+[Diagnostics]
+
+ContextCaptureEnabled = {(chkContextDiagnostics.Checked ? "true" : "false")}
+
+[Memory]
+
+Enabled = {(chkMemoryEnabled.Checked ? "true" : "false")}
+MaxLoadedPromptTurns = 6
 
 [Interaction]
 

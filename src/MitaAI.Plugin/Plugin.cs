@@ -23,7 +23,11 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<bool> VoiceEnabled = null!;
     internal static ConfigEntry<string> VoiceProjectDirectory = null!;
     internal static ConfigEntry<float> VoiceVolume = null!;
+    internal static ConfigEntry<int> VoiceSteps = null!;
     internal static ConfigEntry<bool> ContextCaptureEnabled = null!;
+    internal static ConfigEntry<bool> ContextPromptEnabled = null!;
+    internal static ConfigEntry<bool> MemoryEnabled = null!;
+    internal static ConfigEntry<int> MemoryPromptTurns = null!;
 
     // AI Configuration
     internal static ConfigEntry<AIProvider> AIProviderSetting = null!;
@@ -46,8 +50,15 @@ public sealed class Plugin : BasePlugin
         VoiceEnabled = Config.Bind("Voice", "Enabled", true, "Enable the existing local GPU F5 Russian voice. Other languages remain text-only.");
         VoiceProjectDirectory = Config.Bind("Voice", "ProjectDirectory", Path.GetFullPath(Path.Combine(Paths.GameRootPath, "..")), "MitaAI project containing tools/voice-evaluation and local/voice. No automatic downloads.");
         VoiceVolume = Config.Bind("Voice", "Volume", 0.8f, "MitaAI speech volume (0-1). Existing game audio is unchanged.");
+        VoiceSteps = Config.Bind("Voice", "Steps", LocalVoiceClient.DefaultSteps, "F5-TTS diffusion steps: 32 (default approved quality), 24 (~24% faster), or 16 (~48% faster). Invalid values fall back to 32.");
         ContextCaptureEnabled = Config.Bind("Diagnostics", "ContextCaptureEnabled", true,
             "Test-build room diagnostics: log scene/room on conversation open or Ctrl+F9 outside input/history. No AI context injection.");
+        ContextPromptEnabled = Config.Bind("Context", "IncludeInPrompt", false,
+            "Attach bounded read-only chapter/room JSON context to AI requests. Keep false until in-game room values are verified.");
+        MemoryEnabled = Config.Bind("Memory", "Enabled", true,
+            "Persist conversation history and basic player facts across game sessions in BepInEx/config/MitaAI/conversation-memory.json.");
+        MemoryPromptTurns = Config.Bind("Memory", "MaxLoadedPromptTurns", 6,
+            "Maximum saved turns restored into AI prompt context (0-6).");
 
         AIProviderSetting = Config.Bind("AI", "Provider", AIProvider.Groq, "AI provider to use: Groq, Gemini, OpenRouter, LMStudio, Ollama, Custom, Fixture.");
         AIEndpointUrl = Config.Bind("AI", "EndpointUrl", "", "Custom API endpoint URL. Leave empty to use provider default.");
@@ -59,7 +70,7 @@ public sealed class Plugin : BasePlugin
         AITimeoutSeconds = Config.Bind("AI", "TimeoutSeconds", 25f, "Timeout in seconds for AI requests (3-120).");
 
         AddComponent<MitaAITestBehaviour>();
-        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.2 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} contextDiagnostics={ContextCaptureEnabled.Value} questDriver=False");
+        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.2 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
     }
 }
 
@@ -75,6 +86,8 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     private readonly LocalVoiceClient voiceClient = new(message => Plugin.Logger.LogInfo(message));
     private readonly VoicePlayback voicePlayback = new();
     private GameContextCollector? contextCollector;
+    private ConversationMemoryStore? memoryStore;
+    private bool memoryLoaded;
     private bool voiceUploadChecked;
     private readonly ConcurrentQueue<VoiceResponseEnvelope> voiceResponses = new();
     private CancellationTokenSource? activeVoiceCts;
@@ -131,6 +144,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             {
                 started = true;
                 Plugin.Logger.LogInfo("MITAAI_MAIN_THREAD_READY");
+                if (Plugin.MemoryEnabled.Value) GetOrLoadMemoryStore();
             }
             if (Plugin.VoiceEnabled.Value) voiceClient.EnsureStarted(Plugin.VoiceProjectDirectory.Value);
             else { CancelVoice(); voiceClient.Stop(); }
@@ -158,7 +172,15 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                 native.Reset();
                 composer.Clear();
                 bool isMenu = SceneManager.GetActiveScene().name.IndexOf("menu", StringComparison.OrdinalIgnoreCase) >= 0;
-                aiClient.ResetHistory(clearSessionHistory: isMenu);
+                if (Plugin.MemoryEnabled.Value)
+                {
+                    GetOrLoadMemoryStore();
+                    aiClient.RefreshPromptHistoryFromSession(Plugin.MemoryPromptTurns.Value);
+                }
+                else
+                {
+                    aiClient.ResetHistory(clearSessionHistory: isMenu);
+                }
                 aiResponses.Clear();
                 inputLease.DiscardCursorRecovery();
                 sceneStamp = current;
@@ -203,6 +225,10 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                 {
                     aiClient.AddTurn("user", envelope.UserMessage);
                     aiClient.AddTurn("assistant", aiResult.Content);
+                    if (Plugin.MemoryEnabled.Value)
+                    {
+                        GetOrLoadMemoryStore().RecordTurnAndSave(envelope.UserMessage, aiResult.Content, aiClient.SessionHistory);
+                    }
                     BeginVoice(aiResult.Content);
                 }
                 else
@@ -430,19 +456,53 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         CaptureContext("conversation-open");
     }
 
+    private ConversationMemoryStore GetOrLoadMemoryStore()
+    {
+        memoryStore ??= new ConversationMemoryStore(
+            ConversationMemoryStore.GetDefaultFilePath(Paths.ConfigPath),
+            message => Plugin.Logger.LogWarning(message));
+        if (!memoryLoaded)
+        {
+            memoryLoaded = true;
+            if (Plugin.MemoryEnabled.Value)
+            {
+                var data = memoryStore.Load();
+                if (data.Turns.Count > 0)
+                {
+                    aiClient.RestoreHistory(data.Turns, Plugin.MemoryPromptTurns.Value);
+                }
+                Plugin.Logger.LogInfo($"MITAAI_MEMORY_LOADED turns={data.Turns.Count} facts={data.PlayerFacts.Count}");
+            }
+        }
+        return memoryStore;
+    }
+
     private void CaptureContext(string trigger)
     {
         if (!Plugin.ContextCaptureEnabled.Value) return;
+        CaptureContextSnapshot(trigger, logDiagnostic: true);
+    }
+
+    private GameContextSnapshot CaptureContextSnapshot(string trigger, bool logDiagnostic)
+    {
         try
         {
-            // Called only from Update/OpenComposer; capture the owner thread here, not in a field initializer.
+            // Called only from Update/OpenComposer/SubmitMessage; capture the owner thread here, not in a field initializer.
             contextCollector ??= new GameContextCollector();
             var snapshot = contextCollector.Capture();
-            Plugin.Logger.LogInfo(snapshot.ToLogLine() + $" trigger={trigger} capturedAt={snapshot.CapturedAt.ToString("F3", CultureInfo.InvariantCulture)}");
+            if (logDiagnostic)
+            {
+                Plugin.Logger.LogInfo(snapshot.ToLogLine() + $" trigger={trigger} capturedAt={snapshot.CapturedAt.ToString("F3", CultureInfo.InvariantCulture)}");
+            }
+            return snapshot;
         }
         catch (Exception error)
         {
-            Plugin.Logger.LogWarning("MITAAI_CONTEXT_FAILED error=" + error.GetType().Name);
+            if (logDiagnostic)
+            {
+                Plugin.Logger.LogWarning("MITAAI_CONTEXT_FAILED error=" + error.GetType().Name);
+            }
+            return GameContextSnapshot.Unavailable("capture-failed-" + error.GetType().Name);
         }
     }
 
@@ -505,11 +565,21 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             Plugin.AITimeoutSeconds.Value
         );
 
+        string? gameContextJson = null;
+        if (Plugin.ContextPromptEnabled.Value)
+        {
+            var snapshot = CaptureContextSnapshot("prompt-submit", logDiagnostic: Plugin.ContextCaptureEnabled.Value);
+            gameContextJson = GameContextPromptFormatter.Format(snapshot);
+        }
+        string? playerFactsJson = Plugin.MemoryEnabled.Value
+            ? ConversationMemoryStore.FormatFactsJson(GetOrLoadMemoryStore().Facts)
+            : null;
+
         Task.Run(async () =>
         {
             try
             {
-                var result = await aiClient.SendMessageAsync(message, config, cts.Token).ConfigureAwait(false);
+                var result = await aiClient.SendMessageAsync(message, config, cts.Token, gameContextJson, playerFactsJson).ConfigureAwait(false);
                 aiResponses.Enqueue(new AIResponseEnvelope(thisRequestId, thisScene, thisTargetId, message, result));
             }
             catch (OperationCanceledException)
@@ -1091,11 +1161,12 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         voiceStamp = stamp;
         activeVoiceCts = new CancellationTokenSource();
         var token = activeVoiceCts.Token;
+        int steps = LocalVoiceClient.NormalizeSteps(Plugin.VoiceSteps.Value);
         native.VoiceHolding = true;
-        Plugin.Logger.LogInfo($"MITAAI_VOICE_REQUEST reqId={stamp.RequestId} chars={text.Length}");
+        Plugin.Logger.LogInfo($"MITAAI_VOICE_REQUEST reqId={stamp.RequestId} chars={text.Length} steps={steps}");
         _ = Task.Run(async () =>
         {
-            var result = await voiceClient.SynthesizeAsync(text, token).ConfigureAwait(false);
+            var result = await voiceClient.SynthesizeAsync(text, token, steps).ConfigureAwait(false);
             voiceResponses.Enqueue(new VoiceResponseEnvelope(stamp, result));
         });
     }

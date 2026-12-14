@@ -14,6 +14,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 VOICE_ROOT = ROOT / "local/voice"
 MAX_TEXT = 600
+DEFAULT_STEPS = 32
+ALLOWED_STEPS = (16, 24, 32)
 
 
 def configure_environment():
@@ -35,6 +37,17 @@ def configure_environment():
                       HF_HUB_DISABLE_XET="1", PYTHONNOUSERSITE="1")
 
 
+def validate_steps(request):
+    if not isinstance(request, dict):
+        raise ValueError("invalid_request")
+    if "steps" not in request:
+        return DEFAULT_STEPS
+    steps = request["steps"]
+    if type(steps) is not int or steps not in ALLOWED_STEPS:
+        raise ValueError("invalid_steps")
+    return steps
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise ValueError("invalid_request")
@@ -46,6 +59,7 @@ def validate_request(request):
         raise ValueError("invalid_text")
     if not re.search(r"[\u0400-\u04ff]", text):
         raise ValueError("russian_required")
+    validate_steps(request)
     return identifier, text.strip()
 
 
@@ -124,9 +138,10 @@ def serve(source, output, engine):
             if isinstance(request, dict) and isinstance(request.get("id"), str) and re.fullmatch(r"[a-f0-9]{32}", request["id"]):
                 identifier = request["id"]
             identifier, text = validate_request(request)
+            steps = validate_steps(request)
             started = time.perf_counter()
             with contextlib.redirect_stdout(sys.stderr):
-                wav = engine.synthesize(text)
+                wav = engine.synthesize(text, steps=steps) if "steps" in request else engine.synthesize(text)
             emit(output, {"type": "audio", "id": identifier, "ok": True,
                           "wav": base64.b64encode(wav).decode("ascii"),
                           "generationMs": round((time.perf_counter() - started) * 1000)})

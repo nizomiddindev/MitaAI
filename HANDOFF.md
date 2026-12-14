@@ -1,5 +1,27 @@
 # MitaAI Handoff
 
+## Offline Feature Batch & Launcher Upgrades (14 December, Source & Launcher Only — Game Not Launched)
+
+- **What changed on `main` (not deployed to `MiSide_Dev` yet):**
+  - **Prompt tuning (`AIProvider.cs`, `MainForm.cs`)**: Updated default and preset prompts to enforce literal `"MiSide"` spelling, match brief/one-word user messages (1 short sentence, or max 2 short sentences under 140 chars), stay wholesome/non-romantic/age-appropriate, and avoid inventing unobserved game facts.
+  - **Persistent conversation memory (`ConversationMemoryStore.cs`, `AIChatClient.cs`, `Plugin.cs`)**: Added atomic UTF-8 JSON persistence at `BepInEx/config/MitaAI/conversation-memory.json` (up to 100 turns + validated player facts such as `"my name is ..."` / `"меня зовут ..."`), corrupt-file `.corrupt` recovery, `[Memory] Enabled` (default `true`), and `[Memory] MaxLoadedPromptTurns` (default `6`).
+  - **Room context & facts pre-wired behind toggle (`AIChatClient.cs`, `Plugin.cs`)**: Added `[Context] IncludeInPrompt` (default `false`); when enabled, `SubmitMessage()` captures `GameContextSnapshot` on the Unity main thread and embeds `GameContextPromptFormatter.Format(...)` and saved player facts inside the single `"system"` message.
+  - **Configurable F5 voice steps (`voice_worker.py`, `LocalVoiceClient.cs`, `Plugin.cs`)**: Added `[Voice] Steps` (`32`, `24`, or `16`; default remains `32`) passed safely over stdio JSON IPC and validated in Python (`invalid_steps` for unsupported values).
+  - **Standalone Launcher (`LauncherConfigFile.cs`, `MainForm.cs`, `tools/Launcher/`)**: Added section-aware INI read/write and a **Voice, Context & Memory** card (voice toggle, volume %, F5 steps, room context prompt/diagnostics toggles, memory toggle, memory status, and Clear Saved Memory), read plugin DLL version dynamically, and republished `tools/Launcher/`.
+- **Verification (offline only, no game launch or real GPU run):**
+  - Plugin Release build: **0 warnings, 0 errors**; Launcher publish to `tools/Launcher/`: **succeeded**.
+  - `MitaAI.InputChecks` (`net9.0`): **404 passing checks**; `MitaAI.ContextChecks` (`net9.0`): **98 passing checks**; `test_voice_worker.py`: **18 tests OK**; `test_preflight.py`: **28 tests OK**.
+  - Installed game DLL in `MiSide_Dev` remains **unchanged v0.6.2** (`SHA256: CF1981DB2588F6AAD1D1F91EF2D5DB8DA42DE5C0F4E61522C8BBFDFAD1D0E4DC`).
+  - Details: `reports/offline-upgrades-2026-12-14.md`.
+
+## Orchestrator Status Update (26 November, Docs Only)
+
+- **Codex is unavailable** (subscription ended). Only **Claude Code** and **Antigravity** are currently active.
+- **Main orchestrator is currently undecided**: the user has not yet chosen whether Antigravity or Claude Code should take over the main integrator/deployer role (Claude Code is also needed for other work).
+- **Active guardrails until decided**: keep worktree separation intact, and do not deploy to `MiSide_Dev` or launch the game without explicit user approval and plugged-in readiness.
+- **User reporting preference**: end-of-task summaries must be clear, plain-language, and easy to follow (what changed, what works, what is still untested, and what comes next).
+- **No code, build, config, or game files were changed in this update.** Installed build remains `0.6.2` (game not launched yet) and `main` source remains unchanged from the 22 October entries below.
+
 ## Warm-Worker Cancellation Integrated (22 October, Source Only)
 
 - Reviewed Claude commit 517697d and cherry-picked it as cc98177 onto main without conflicts. Submitted cancellation now returns cancelled-abandoned while leaving the owned worker running; pending remains occupied/busy until the matching response drains, and abandoned WAV data is not decoded. A watchdog retains the original 45-second submission deadline. Transport failure, timeout, explicit disable/plugin failure/shutdown still terminate the worker via background cleanup. Pre-submit cancellation and startup retry limits remain intact. Live malformed-response decode errors now complete the waiting caller before protocol shutdown.
