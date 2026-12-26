@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace MitaAI.Plugin;
 
-[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.2")]
+[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.3")]
 public sealed class Plugin : BasePlugin
 {
     internal static ManualLogSource Logger = null!;
@@ -58,7 +58,7 @@ public sealed class Plugin : BasePlugin
         MemoryEnabled = Config.Bind("Memory", "Enabled", true,
             "Persist conversation history and basic player facts across game sessions in BepInEx/config/MitaAI/conversation-memory.json.");
         MemoryPromptTurns = Config.Bind("Memory", "MaxLoadedPromptTurns", 6,
-            "Maximum saved turns restored into AI prompt context (0-6).");
+            "Maximum saved messages restored into AI prompt context (0-6). Only complete user and assistant pairs are sent.");
 
         AIProviderSetting = Config.Bind("AI", "Provider", AIProvider.Groq, "AI provider to use: Groq, Gemini, OpenRouter, LMStudio, Ollama, Custom, Fixture.");
         AIEndpointUrl = Config.Bind("AI", "EndpointUrl", "", "Custom API endpoint URL. Leave empty to use provider default.");
@@ -70,7 +70,7 @@ public sealed class Plugin : BasePlugin
         AITimeoutSeconds = Config.Bind("AI", "TimeoutSeconds", 25f, "Timeout in seconds for AI requests (3-120).");
 
         AddComponent<MitaAITestBehaviour>();
-        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.2 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
+        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.3 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
     }
 }
 
@@ -213,7 +213,8 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                     continue;
                 }
 
-                if (target != null && envelope.TargetId != 0 && target.GetInstanceID() != envelope.TargetId)
+                if (target == null || !target.gameObject.activeInHierarchy || !target.gameObject.scene.isLoaded
+                    || target.GetInstanceID() != envelope.TargetId)
                 {
                     Plugin.Logger.LogInfo("MITAAI_AI_REPLY_DROPPED reason=target-character-changed");
                     native.CancelReplyWait();
@@ -552,7 +553,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         activeRequestCts?.Cancel();
         activeRequestCts?.Dispose();
         activeRequestCts = new CancellationTokenSource();
-        var cts = activeRequestCts;
+        var token = activeRequestCts.Token;
 
         var config = new AIChatConfig(
             Plugin.AIProviderSetting.Value,
@@ -579,7 +580,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         {
             try
             {
-                var result = await aiClient.SendMessageAsync(message, config, cts.Token, gameContextJson, playerFactsJson).ConfigureAwait(false);
+                var result = await aiClient.SendMessageAsync(message, config, token, gameContextJson, playerFactsJson).ConfigureAwait(false);
                 aiResponses.Enqueue(new AIResponseEnvelope(thisRequestId, thisScene, thisTargetId, message, result));
             }
             catch (OperationCanceledException)

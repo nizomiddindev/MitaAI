@@ -1165,6 +1165,54 @@ try
         && restoredClient.SessionHistory.Count == ConversationMemoryStore.MaxSavedTurns,
         "RefreshPromptHistoryFromSession preserves session across scene changes");
 
+    // Load failures must never replace a previous session with an empty one.
+    var lockedStore = new ConversationMemoryStore(memoryFile, memLogs.Add);
+    using (File.Open(memoryFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        Check(lockedStore.Load().Turns.Count == 0, "unavailable memory falls back to session-only chat");
+    }
+    Check(!lockedStore.RecordTurnAndSave("hello", "hi", Array.Empty<ChatTurn>())
+        && rawBytes.SequenceEqual(File.ReadAllBytes(memoryFile)),
+        "a transient read failure cannot overwrite existing memory after the lock clears");
+    Check(lockedStore.Load().Turns.Count == 100 && lockedStore.Save(loadedData.Turns, loadedData.PlayerFacts),
+        "successful reload re-enables saving");
+    string futureJson = "{\"schemaVersion\":2,\"turns\":[]}";
+    File.WriteAllText(memoryFile, futureJson);
+    var futureStore = new ConversationMemoryStore(memoryFile, memLogs.Add);
+    Check(futureStore.Load().Turns.Count == 0 && !futureStore.Save(loadedData.Turns, loadedData.PlayerFacts)
+        && File.ReadAllText(memoryFile) == futureJson, "unknown schema remains intact for newer builds");
+    File.WriteAllText(memoryFile, new string(' ', 1024 * 1024 + 1));
+    var oversizedStore = new ConversationMemoryStore(memoryFile, memLogs.Add);
+    Check(oversizedStore.Load().Turns.Count == 0 && !oversizedStore.Save(loadedData.Turns, loadedData.PlayerFacts)
+        && new FileInfo(memoryFile).Length > 1024 * 1024, "oversized memory is skipped and preserved");
+    File.WriteAllText(memoryFile, "{\"schemaVersion\":1,\"turns\":[{\"role\":\"user\",\"content\":\"\\uD800\"}]}");
+    Check(new ConversationMemoryStore(memoryFile, memLogs.Add).Load().Turns.Count == 0
+        && File.Exists(memoryFile + ".corrupt"), "invalid escaped Unicode does not disable the plugin");
+    File.Delete(memoryFile + ".corrupt");
+
+    restoredClient.RefreshPromptHistoryFromSession(3);
+    Check(restoredClient.History.SequenceEqual(loadedData.Turns.TakeLast(2)),
+        "odd prompt limit keeps a complete exchange for strict local templates");
+    restoredClient.RefreshPromptHistoryFromSession(1);
+    Check(restoredClient.History.Count == 0 && restoredClient.SessionHistory.Count == 100,
+        "one message cannot restore an orphan assistant reply");
+    restoredClient.RestoreHistory(new[] {
+        new ChatTurn("assistant", "orphan"), new ChatTurn("user", "hello"),
+        new ChatTurn("assistant", "hi"), new ChatTurn("user", "incomplete")
+    });
+    Check(restoredClient.History.Select(t => t.Content).SequenceEqual(new[] { "hello", "hi" })
+        && restoredClient.SessionHistory.Count == 4, "incomplete turns remain visible but stay out of prompts");
+
+    Check(ConversationMemoryStore.TryExtractPlayerFact("My name is Alex and I like games.", out var shortName)
+        && shortName.Value == "Alex", "does not include a conjunction in a saved English name");
+    Check(ConversationMemoryStore.TryExtractPlayerFact("Меня зовут Саша и мне нравится MiSide.", out var shortRu)
+        && shortRu.Value == "Саша", "does not include a conjunction in a saved Russian name");
+    Check(!ConversationMemoryStore.TryExtractPlayerFact("Call me later.", out _)
+        && !ConversationMemoryStore.TryExtractPlayerFact("Call me when you get home", out _),
+        "ordinary requests do not replace the player's name");
+    Check(ConversationMemoryStore.TryExtractPlayerFact("Call me Mary Jane.", out var fullName)
+        && fullName.Value == "Mary Jane", "two-part names remain supported");
+
     // Corrupt file recovery
     File.WriteAllText(memoryFile, "{not valid json");
     var corruptRecovered = new ConversationMemoryStore(memoryFile, msg => memLogs.Add(msg)).Load();
@@ -1235,6 +1283,14 @@ try
         && MitaAI.Launcher.LauncherConfigFile.ParseInt(parsedIni, "Voice", "Steps", 32) == 16
         && MitaAI.Launcher.LauncherConfigFile.ParseBool(parsedIni, "Context", "IncludeInPrompt", false),
         "LauncherConfigFile updates [Voice] Enabled separately from [Memory] Enabled and adds missing sections");
+    var repeated = MitaAI.Launcher.LauncherConfigFile.UpdateIniLines(
+        new[] { "[Voice]", "Enabled = true", "Enabled = true", "[Voice]", "Steps = 32", "Keep = abc" }, updates);
+    var repeatedValues = MitaAI.Launcher.LauncherConfigFile.ReadSectionValues(repeated);
+    Check(!MitaAI.Launcher.LauncherConfigFile.ParseBool(repeatedValues, "Voice", "Enabled", true)
+        && MitaAI.Launcher.LauncherConfigFile.ParseInt(repeatedValues, "Voice", "Steps", 0) == 16
+        && repeated.Contains("Keep = abc"), "repeated INI keys cannot undo a saved setting");
+    Check(repeated.SequenceEqual(MitaAI.Launcher.LauncherConfigFile.UpdateIniLines(repeated, updates)),
+        "saving a repeated section twice is stable");
 }
 finally
 {

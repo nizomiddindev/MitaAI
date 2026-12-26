@@ -124,10 +124,16 @@ public sealed class AIChatClient
         promptHistory.Clear();
         if (cappedPrompt <= 0 || sessionHistory.Count == 0) return;
 
+        // Strict local chat templates require complete user/assistant pairs before the new input.
+        // Keep unmatched messages visible in the history overlay only.
         int start = Math.Max(0, sessionHistory.Count - cappedPrompt);
-        for (int i = start; i < sessionHistory.Count; i++)
+        for (int i = start; i + 1 < sessionHistory.Count; i++)
         {
-            promptHistory.Add(sessionHistory[i]);
+            if (sessionHistory[i].Role == "user" && sessionHistory[i + 1].Role == "assistant")
+            {
+                promptHistory.Add(sessionHistory[i]);
+                promptHistory.Add(sessionHistory[++i]);
+            }
         }
     }
 

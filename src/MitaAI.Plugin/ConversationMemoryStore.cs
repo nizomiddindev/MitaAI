@@ -31,6 +31,8 @@ public sealed class ConversationMemoryStore
     public const int MaxFacts = 12;
     public const int MaxFactKeyLength = 32;
     public const int MaxFactValueLength = 120;
+    // 100 messages of 1,000 UTF-16 units even at six JSON bytes per unit fit comfortably.
+    private const int MaxFileBytes = 1024 * 1024;
 
     private static readonly Regex SafeKeyRegex = new("^[a-z][a-z0-9_]{0,31}$", RegexOptions.CultureInvariant);
     private static readonly Regex EnglishNameIntroRegex = new(
@@ -42,7 +44,12 @@ public sealed class ConversationMemoryStore
     private static readonly HashSet<string> RejectedNameWords = new(StringComparer.OrdinalIgnoreCase)
     {
         "not", "no", "what", "who", "a", "an", "the", "your", "my", "me", "here", "there", "mita",
-        "не", "нет", "что", "кто", "как", "тут", "здесь", "мита"
+        "не", "нет", "что", "кто", "как", "тут", "здесь", "мита",
+        "later", "when", "back", "again", "tomorrow", "tonight", "now", "please", "maybe", "if", "at", "on"
+    };
+    private static readonly HashSet<string> NameBoundaries = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "but", "or", "from", "please", "for", "if", "и", "а", "но", "или", "из", "мне", "я"
     };
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -53,6 +60,7 @@ public sealed class ConversationMemoryStore
     private readonly object sync = new();
     private readonly List<MemoryFact> facts = new();
     private bool loaded;
+    private bool saveBlocked;
 
     public ConversationMemoryStore(string filePath, Action<string>? logger = null)
     {
@@ -105,6 +113,8 @@ public sealed class ConversationMemoryStore
     {
         lock (sync)
         {
+            if (!loaded) LoadCore();
+            if (saveBlocked) return false;
             var normalizedFacts = NormalizeFacts(playerFacts);
             facts.Clear();
             facts.AddRange(normalizedFacts);
@@ -149,6 +159,7 @@ public sealed class ConversationMemoryStore
         {
             facts.Clear();
             loaded = true;
+            saveBlocked = false;
             TryDeleteFile(filePath);
             TryDeleteFile(filePath + ".tmp");
             TryDeleteFile(filePath + ".corrupt");
@@ -209,7 +220,7 @@ public sealed class ConversationMemoryStore
             return false;
         }
 
-        string candidate = NormalizeInlineText(match.Groups[1].Value, 32);
+        string candidate = NormalizeInlineText(match.Groups[1].Value, 33);
         if (string.IsNullOrWhiteSpace(candidate))
         {
             return false;
@@ -221,12 +232,14 @@ public sealed class ConversationMemoryStore
             return false;
         }
 
-        foreach (string word in words)
+        if (words.Length == 2 && NameBoundaries.Contains(words[1]))
         {
-            if (RejectedNameWords.Contains(word))
-            {
-                return false;
-            }
+            candidate = words[0];
+        }
+        if (candidate.Length > 32 || NameBoundaries.Contains(words[0]) ||
+            candidate.Split(' ').Any(RejectedNameWords.Contains))
+        {
+            return false;
         }
 
         // Reject if immediately followed by digits, quotes, or JSON-like tokens in the source string.
@@ -248,15 +261,17 @@ public sealed class ConversationMemoryStore
     {
         facts.Clear();
         loaded = true;
-
-        if (!File.Exists(filePath))
-        {
-            return ConversationMemoryData.Empty;
-        }
+        saveBlocked = false;
 
         try
         {
-            string raw = File.ReadAllText(filePath, Utf8NoBom);
+            string raw;
+            using (var stream = File.OpenRead(filePath))
+            {
+                if (stream.Length > MaxFileBytes) return BlockSaving("oversized");
+                using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
+                raw = reader.ReadToEnd();
+            }
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -266,11 +281,11 @@ public sealed class ConversationMemoryStore
 
             if (!root.TryGetProperty("schemaVersion", out var versionProp) ||
                 versionProp.ValueKind != JsonValueKind.Number ||
-                !versionProp.TryGetInt32(out int schemaVersion) ||
-                schemaVersion != CurrentSchemaVersion)
+                !versionProp.TryGetInt32(out int schemaVersion))
             {
-                return RecoverCorrupt("unsupported-schema");
+                return RecoverCorrupt("invalid-schema");
             }
+            if (schemaVersion != CurrentSchemaVersion) return BlockSaving("unsupported-schema");
 
             string updatedAtUtc = "";
             if (root.TryGetProperty("updatedAtUtc", out var updatedProp) && updatedProp.ValueKind == JsonValueKind.String)
@@ -330,10 +345,25 @@ public sealed class ConversationMemoryStore
             facts.AddRange(loadedFacts);
             return new ConversationMemoryData(CurrentSchemaVersion, updatedAtUtc, loadedFacts, cappedTurns);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or FormatException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return ConversationMemoryData.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return BlockSaving(ex.GetType().Name);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or DecoderFallbackException)
         {
             return RecoverCorrupt(ex.GetType().Name);
         }
+    }
+
+    private ConversationMemoryData BlockSaving(string reason)
+    {
+        saveBlocked = true;
+        logger?.Invoke($"MITAAI_MEMORY_SESSION_ONLY reason={reason}");
+        return ConversationMemoryData.Empty;
     }
 
     private ConversationMemoryData RecoverCorrupt(string reason)
@@ -341,15 +371,11 @@ public sealed class ConversationMemoryStore
         facts.Clear();
         try
         {
-            string corruptPath = filePath + ".corrupt";
-            if (File.Exists(filePath))
-            {
-                File.Move(filePath, corruptPath, overwrite: true);
-            }
+            File.Move(filePath, filePath + ".corrupt");
         }
         catch
         {
-            // Best-effort backup; never crash caller.
+            return BlockSaving("backup-failed");
         }
 
         logger?.Invoke($"MITAAI_MEMORY_LOAD_RECOVERED reason={reason}");
@@ -358,6 +384,7 @@ public sealed class ConversationMemoryStore
 
     private bool WriteToDiskCore(IReadOnlyList<MemoryFact> playerFacts, IReadOnlyList<ChatTurn> turns)
     {
+        if (saveBlocked) return false;
         string tempPath = filePath + ".tmp";
         try
         {

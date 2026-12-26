@@ -83,6 +83,7 @@ public sealed class MainForm : Form
         InitializeUi();
         DetectGamePath();
         LoadConfig();
+        Activated += (_, _) => RefreshMemoryStatus();
     }
 
     private void InitializeUi()
@@ -241,7 +242,7 @@ public sealed class MainForm : Form
         {
             Location = new Point(110, 175),
             Size = new Size(120, 26),
-            Minimum = 20,
+            Minimum = 10,
             Maximum = 500,
             Value = 120,
             BackColor = InputBg,
@@ -578,7 +579,13 @@ public sealed class MainForm : Form
 
     private void OnProviderChanged()
     {
+        // Never carry credentials or a custom address over to another provider or installation.
+        txtApiKey.Clear();
+        txtApiKey.UseSystemPasswordChar = true;
+        btnToggleKey.Text = "Show";
+        txtEndpoint.Clear();
         cmbModel.Items.Clear();
+        cmbModel.Text = "";
         int idx = cmbProvider.SelectedIndex;
 
         if (idx == 0) // Groq Cloud
@@ -685,7 +692,7 @@ public sealed class MainForm : Form
         }
         else if (status.IsCorrupt)
         {
-            lblMemoryStatus.Text = "Saved memory: unreadable file found (will reset safely)";
+            lblMemoryStatus.Text = "Saved memory: unreadable, unsupported or backup file";
             lblMemoryStatus.ForeColor = Color.Yellow;
             btnClearMemory.Enabled = true;
         }
@@ -700,6 +707,14 @@ public sealed class MainForm : Form
     private void ClearSavedMemory()
     {
         if (string.IsNullOrWhiteSpace(memoryPath)) return;
+        var games = Process.GetProcessesByName("MiSideFull");
+        foreach (var game in games) game.Dispose();
+        if (games.Length > 0)
+        {
+            MessageBox.Show("Close MiSide first. The running game can save the old conversation again.",
+                "Clear Saved Memory", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         var confirm = MessageBox.Show(
             "Delete Mita's saved conversation history and player facts from disk?\n\n" + memoryPath,
             "Clear Saved Memory",
@@ -737,6 +752,12 @@ public sealed class MainForm : Form
 
     private void LoadConfig()
     {
+        // Force the change handlers to reset fields even if the next folder uses the same presets.
+        cmbProvider.SelectedIndex = -1;
+        cmbPersonality.SelectedIndex = -1;
+        txtTestOutput.Clear();
+        lblTestStatus.Text = "";
+        numMaxTokens.Value = 120;
         if (!File.Exists(configPath))
         {
             cmbProvider.SelectedIndex = 0;

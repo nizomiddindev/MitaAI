@@ -111,10 +111,12 @@ internal static class LauncherConfigFile
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> updatesBySection)
     {
         var remainingBySection = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        var managedKeys = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var sectionOrder = new List<string>();
         foreach (var kvp in updatesBySection)
         {
             remainingBySection[kvp.Key] = new Dictionary<string, string>(kvp.Value, StringComparer.OrdinalIgnoreCase);
+            managedKeys[kvp.Key] = new HashSet<string>(kvp.Value.Keys, StringComparer.OrdinalIgnoreCase);
             sectionOrder.Add(kvp.Key);
         }
 
@@ -170,6 +172,8 @@ internal static class LauncherConfigFile
                         sectionUpdates.Remove(key);
                         continue;
                     }
+                    // A second copy (including in a repeated section) would override the saved value.
+                    if (managedKeys[currentSection].Contains(key)) continue;
                 }
             }
 
@@ -204,17 +208,27 @@ internal static class LauncherConfigFile
 
     public static MemoryStatusInfo ReadMemoryStatus(string memoryFilePath)
     {
-        if (string.IsNullOrWhiteSpace(memoryFilePath) || !File.Exists(memoryFilePath))
+        if (string.IsNullOrWhiteSpace(memoryFilePath))
         {
             return new MemoryStatusInfo(false, 0, 0, false);
+        }
+        if (!File.Exists(memoryFilePath))
+        {
+            bool leftovers = File.Exists(memoryFilePath + ".tmp") || File.Exists(memoryFilePath + ".corrupt");
+            return new MemoryStatusInfo(leftovers, 0, 0, leftovers);
         }
 
         try
         {
-            string raw = File.ReadAllText(memoryFilePath);
-            using var doc = JsonDocument.Parse(raw);
+            using var stream = File.OpenRead(memoryFilePath);
+            if (stream.Length > 1024 * 1024) return new MemoryStatusInfo(true, 0, 0, true);
+            using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("schemaVersion", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != 1 ||
+                (root.TryGetProperty("turns", out var t) && t.ValueKind != JsonValueKind.Array) ||
+                (root.TryGetProperty("playerFacts", out var f) && f.ValueKind != JsonValueKind.Array))
             {
                 return new MemoryStatusInfo(true, 0, 0, true);
             }
