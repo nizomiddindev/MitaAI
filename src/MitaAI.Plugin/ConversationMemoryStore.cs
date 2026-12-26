@@ -41,6 +41,7 @@ public sealed class ConversationMemoryStore
     private static readonly Regex RussianNameIntroRegex = new(
         @"(?:^|[.!?]\s+|\b(?:привет|здравствуй|хай),?\s+)меня\s+зовут\s+([\p{L}][\p{L}\-]*(?:\s+[\p{L}][\p{L}\-]*)?)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex PlainNameRegex = new(@"^\p{L}[\p{L}\-]*(?: \p{L}[\p{L}\-]*)?$", RegexOptions.CultureInvariant);
     private static readonly HashSet<string> RejectedNameWords = new(StringComparer.OrdinalIgnoreCase)
     {
         "not", "no", "what", "who", "a", "an", "the", "your", "my", "me", "here", "there", "mita",
@@ -190,6 +191,22 @@ public sealed class ConversationMemoryStore
         }
 
         return array.ToJsonString(WriteOptions);
+    }
+
+    /// <summary>
+    /// Small local models often miss the name inside the facts JSON. State it once in plain words as well.
+    /// Only letters, a hyphen and one space are allowed because this text sits outside the data block.
+    /// </summary>
+    public static string FormatNameSentence(IReadOnlyList<MemoryFact>? playerFacts)
+    {
+        string? name = playerFacts == null ? null
+            : NormalizeFacts(playerFacts).FirstOrDefault(fact => fact.Key == "player_name")?.Value;
+        if (name == null || name.Length > 32 || !PlainNameRegex.IsMatch(name) || name.Split(' ').Any(RejectedNameWords.Contains))
+        {
+            return "";
+        }
+
+        return $"The player you are talking to is named {name}. You are Mita; the player is not Mita.";
     }
 
     public static bool TryExtractPlayerFact(string userMessage, out MemoryFact fact)

@@ -19,23 +19,63 @@ namespace UnityEngine
     {
         internal Scene scene = new();
         internal bool activeInHierarchy = true;
+        internal bool activeSelf => activeInHierarchy;
         internal bool destroyed;
+        internal Transform transform = new();
+        internal MeshFilter? filter;
+        internal MeshRenderer? renderer;
         internal SkinnedMeshRenderer[] meshes = [];
         internal EPOOutline.Outlinable? outline;
         internal static GameObject? lastOwner;
         internal GameObject() { }
-        internal GameObject(string name) { lastOwner = this; }
+        internal GameObject(string name) { if (name == "MitaAI interaction outline") lastOwner = this; }
         internal void SetActive(bool active) => activeInHierarchy = active;
-        internal EPOOutline.Outlinable AddComponent(Type type) => outline = new();
+        internal object AddComponent(Type type)
+            => type == typeof(MeshFilter) ? filter = new() : type == typeof(MeshRenderer) ? renderer = new() { gameObject = this } : outline = new();
         internal SkinnedMeshRenderer[] GetComponentsInChildren(Type type, bool inactive) => meshes;
     }
-    internal static class Object { internal static void Destroy(GameObject item) => item.destroyed = true; }
+    internal static class Object
+    {
+        internal static void Destroy(GameObject item) => item.destroyed = true;
+        internal static void Destroy(Mesh item) => item.destroyed = true;
+        internal static void Destroy(Material item) => item.destroyed = true;
+    }
+    internal sealed class Transform
+    {
+        internal Transform? parent;
+        internal int position, rotation, lossyScale = 1, localScale;
+        internal void SetPositionAndRotation(int place, int turn) { position = place; rotation = turn; }
+    }
+    internal sealed class Shader
+    {
+        internal static bool available = true;
+        internal static Shader? Find(string name) => available ? new() : null;
+    }
+    internal sealed class Material
+    {
+        internal bool destroyed;
+        internal Color color;
+        internal Material(Shader shader) { }
+    }
+    internal sealed class MeshFilter { internal Mesh? sharedMesh; }
+    internal sealed class MeshRenderer
+    {
+        internal GameObject gameObject = new();
+        internal Material[] sharedMaterials = [];
+        internal Rendering.ShadowCastingMode shadowCastingMode = Rendering.ShadowCastingMode.On;
+        internal bool receiveShadows = true;
+    }
     internal sealed class Animator { internal GameObject gameObject = new(); }
-    internal enum Color { unset, white }
+    internal readonly record struct Color(float r, float g, float b, float a)
+    {
+        internal static Color white => new(1, 1, 1, 1);
+    }
     internal sealed class AnimationCurve { internal float Evaluate(float time) => 1f; }
     internal sealed class Mesh
     {
         internal int subMeshCount = 1;
+        internal bool destroyed;
+        internal int bakes;
         private readonly string[] shapeNames;
         internal Mesh(params string[] names) => shapeNames = names.Length > 0 ? names : new[] { "O", "Smile" };
         internal int blendShapeCount => shapeNames.Length;
@@ -45,8 +85,14 @@ namespace UnityEngine
     {
         private readonly Dictionary<int, float> weights = new();
         internal GameObject gameObject = new();
-        internal bool enabled = true;
+        internal Transform transform => gameObject.transform;
+        internal bool enabled = true, bakeFails;
         internal Mesh? sharedMesh = new("O", "Smile");
+        internal void BakeMesh(Mesh target, bool useScale)
+        {
+            if (bakeFails) throw new InvalidOperationException();
+            target.bakes++;
+        }
         internal float GetBlendShapeWeight(int index) => weights.TryGetValue(index, out float value) ? value : 0f;
         internal void SetBlendShapeWeight(int index, float value) => weights[index] = value;
     }
@@ -57,6 +103,11 @@ namespace UnityEngine
         internal object? clip;
         internal void Stop() => isPlaying = false;
     }
+}
+
+namespace UnityEngine.Rendering
+{
+    internal enum ShadowCastingMode { Off, On }
 }
 
 internal sealed class DataValues_Sounds
@@ -98,7 +149,7 @@ namespace EPOOutline
 {
     internal enum RenderStyle { Single, FrontBack }
     internal enum OutlinableDrawingMode { Normal }
-    internal sealed record OutlineTarget(UnityEngine.SkinnedMeshRenderer Mesh, int Index);
+    internal sealed record OutlineTarget(UnityEngine.MeshRenderer Mesh, int Index);
     internal sealed class OutlineStyle
     {
         internal bool Enabled = true;
@@ -109,7 +160,7 @@ namespace EPOOutline
     {
         internal RenderStyle RenderStyle;
         internal OutlinableDrawingMode DrawingMode;
-        internal OutlineStyle FrontParameters = new(), BackParameters = new();
+        internal OutlineStyle OutlineParameters = new(), FrontParameters = new(), BackParameters = new();
         internal List<OutlineTarget> OutlineTargets = [];
     }
 }

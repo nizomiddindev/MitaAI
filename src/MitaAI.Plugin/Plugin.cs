@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace MitaAI.Plugin;
 
-[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.4")]
+[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.5")]
 public sealed class Plugin : BasePlugin
 {
     internal static ManualLogSource Logger = null!;
@@ -76,7 +76,7 @@ public sealed class Plugin : BasePlugin
         AITimeoutSeconds = Config.Bind("AI", "TimeoutSeconds", 25f, "Timeout in seconds for AI requests (3-120).");
 
         AddComponent<MitaAITestBehaviour>();
-        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.4 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
+        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.5 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
     }
 }
 
@@ -135,6 +135,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     private bool historyBeforeStopMouse;
     private bool started;
     private bool failed;
+    private Camera.CameraCallback? preCull;
 
     public MitaAITestBehaviour(IntPtr pointer) : base(pointer) { }
 
@@ -152,6 +153,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                 started = true;
                 Plugin.Logger.LogInfo("MITAAI_MAIN_THREAD_READY");
                 if (Plugin.MemoryEnabled.Value) GetOrLoadMemoryStore();
+                HookPreCull();
             }
             if (Plugin.VoiceEnabled.Value) voiceClient.EnsureStarted(Plugin.VoiceProjectDirectory.Value);
             else { CancelVoice(); voiceClient.Stop(); }
@@ -322,6 +324,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             else
             {
                 voicePlayback.LateTick(native.IsPaused || historyOpen, native.StoryBusy);
+                if (preCull == null) hover.Follow();
             }
             if (historyOpen)
             {
@@ -347,6 +350,43 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             DisableAfterFailure();
             Plugin.Logger.LogError($"MITAAI_INPUT_UPDATE_FAILED {exception}");
         }
+    }
+
+    // Mita's look-at IK runs in LateUpdate, possibly after ours. Copy her pose just before
+    // the main camera draws so the outline matches what is on screen.
+    private void HookPreCull()
+    {
+        try
+        {
+            preCull = DelegateSupport.ConvertDelegate<Camera.CameraCallback>(new Action<Camera>(OnCameraPreCull));
+            var existing = Camera.onPreCull;
+            Camera.onPreCull = existing == null ? preCull
+                : Il2CppSystem.Delegate.Combine(existing, preCull).Cast<Camera.CameraCallback>();
+        }
+        catch (Exception error)
+        {
+            preCull = null;
+            Plugin.Logger.LogWarning("MITAAI_OUTLINE_LATE_POSE_UNAVAILABLE error=" + error.GetType().Name);
+        }
+    }
+
+    private void UnhookPreCull()
+    {
+        if (preCull == null) return;
+        try
+        {
+            var rest = Camera.onPreCull == null ? null : Il2CppSystem.Delegate.Remove(Camera.onPreCull, preCull);
+            Camera.onPreCull = rest?.Cast<Camera.CameraCallback>();
+        }
+        catch (Exception error) { Plugin.Logger.LogWarning("MITAAI_OUTLINE_UNHOOK error=" + error.GetType().Name); }
+        preCull = null;
+    }
+
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
+    private void OnCameraPreCull(Camera camera)
+    {
+        if (failed || promptMatch == null || camera == null || promptMatch.Camera != camera) return;
+        hover.Follow();
     }
 
     private void ScanScene()
@@ -449,11 +489,37 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             if (!PlayerInputLease.CanAcquire(player)) continue;
             if (!camera.transform.IsChildOf(player.transform)) continue;
             // Do not compete with MiSide's native E interactions on other objects.
-            if (player.objectCastInteractive != null || player.objectCastHandInteractive != null) continue;
+            if (BlocksTalking(player.objectCastInteractive) || BlocksTalking(player.objectCastHandInteractive)) continue;
             if (chosenPlayer != null) return null;
             chosenPlayer = player;
         }
         return chosenPlayer;
+    }
+
+    private static bool BlocksTalking(GameObject? cast)
+    {
+        if (cast == null) return false;
+        bool mitaBody = cast.GetComponentInParent(Il2CppType.Of<MitaPerson>()) != null;
+        bool zoomHelper = cast.GetComponent(Il2CppType.Of<Trigger_Zoom>()) != null;
+        bool action = (mitaBody || zoomHelper) && HasNativeAction(cast);
+        return NativeInteractionPolicy.Blocks(true, action, mitaBody, zoomHelper);
+    }
+
+    // Only reached for Mita's body or a zoom helper, so this scan does not run while looking around.
+    private static bool HasNativeAction(GameObject cast)
+    {
+        var click = cast.GetComponentInParent(Il2CppType.Of<Trigger_MouseClick>());
+        if (click != null && click.TryCast<Trigger_MouseClick>()!.isActiveAndEnabled) return true;
+        foreach (var item in Resources.FindObjectsOfTypeAll(Il2CppType.Of<ObjectInteractive>()))
+        {
+            var interactive = item.TryCast<ObjectInteractive>();
+            if (interactive == null || !interactive.isActiveAndEnabled || !interactive.gameObject.scene.isLoaded) continue;
+            var target = interactive.objectInteractive;
+            if (cast.transform.IsChildOf(interactive.transform)
+                || (target != null && (cast.transform.IsChildOf(target.transform) || target.transform.IsChildOf(cast.transform))))
+                return true;
+        }
+        return false;
     }
 
     private void OpenComposer()
@@ -602,12 +668,15 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         string? playerFactsJson = Plugin.MemoryEnabled.Value
             ? ConversationMemoryStore.FormatFactsJson(GetOrLoadMemoryStore().Facts)
             : null;
+        string? playerNameSentence = Plugin.MemoryEnabled.Value
+            ? ConversationMemoryStore.FormatNameSentence(GetOrLoadMemoryStore().Facts)
+            : null;
 
         Task.Run(async () =>
         {
             try
             {
-                var result = await aiClient.SendMessageAsync(message, config, token, gameContextJson, playerFactsJson).ConfigureAwait(false);
+                var result = await aiClient.SendMessageAsync(message, config, token, gameContextJson, playerFactsJson, playerNameSentence).ConfigureAwait(false);
                 aiResponses.Enqueue(new AIResponseEnvelope(thisRequestId, thisScene, thisTargetId, message, result));
             }
             catch (OperationCanceledException)
@@ -1279,8 +1348,8 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     }
 
     public void OnDisable() { CancelActiveAiRequest(); ShutdownVoice(permanent: false); ResetBinding(); native.Reset(); inputLease.DiscardCursorRecovery(); }
-    public void OnDestroy() { CancelActiveAiRequest(); ShutdownVoice(); ResetBinding(); native.Reset(); aiClient.ResetHistory(clearSessionHistory: true); inputLease.DiscardCursorRecovery(); }
-    public void OnApplicationQuit() { CancelActiveAiRequest(); ShutdownVoice(); ResetBinding(); native.Reset(); aiClient.ResetHistory(clearSessionHistory: true); inputLease.DiscardCursorRecovery(); }
+    public void OnDestroy() { UnhookPreCull(); CancelActiveAiRequest(); ShutdownVoice(); ResetBinding(); native.Reset(); aiClient.ResetHistory(clearSessionHistory: true); inputLease.DiscardCursorRecovery(); }
+    public void OnApplicationQuit() { UnhookPreCull(); CancelActiveAiRequest(); ShutdownVoice(); ResetBinding(); native.Reset(); aiClient.ResetHistory(clearSessionHistory: true); inputLease.DiscardCursorRecovery(); }
     public void OnApplicationFocus(bool focused)
     {
         if (!focused) hover.Show(null);
