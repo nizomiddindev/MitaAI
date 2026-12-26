@@ -10,4 +10,7 @@
     <RootNamespace>MitaAI.Launcher</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Evening.png" />
+  </ItemGroup>
 </Project>

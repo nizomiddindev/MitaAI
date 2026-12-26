@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
+using static MitaAI.Launcher.LauncherTheme;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -12,7 +14,7 @@ using System.Windows.Forms;
 
 namespace MitaAI.Launcher;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private string gameDirectory = "";
     private string configPath = "";
@@ -37,8 +39,6 @@ public sealed class MainForm : Form
         "Never invent rooms, activities, or story events you cannot observe, and never output reasoning steps or action asterisks.";
 
     // Controls
-    private Label lblTitle = null!;
-    private Label lblSubtitle = null!;
     private Label lblGameStatus = null!;
     private TextBox txtGamePath = null!;
     private Button btnBrowseGame = null!;
@@ -70,425 +70,35 @@ public sealed class MainForm : Form
     private Button btnSave = null!;
     private Button btnLaunch = null!;
 
-    private static readonly Color BgDark = Color.FromArgb(24, 18, 28);
-    private static readonly Color CardBg = Color.FromArgb(36, 26, 42);
-    private static readonly Color AccentPink = Color.FromArgb(255, 94, 151);
-    private static readonly Color BorderPurple = Color.FromArgb(74, 46, 86);
-    private static readonly Color TextSoft = Color.FromArgb(242, 230, 244);
-    private static readonly Color TextMuted = Color.FromArgb(180, 160, 190);
-    private static readonly Color InputBg = Color.FromArgb(28, 20, 34);
+    private static readonly Color InputBg = Hex(0x16141f);
+    private string pluginVersion = "Not installed", memorySummary = "", loadedFile = "";
+    private bool running, restartNeeded, localOffline, testing;
+    private int testRevision;
 
-    public MainForm()
+    public MainForm() : this(null) { }
+
+    internal MainForm(string? testDirectory)
     {
+        testing = testDirectory != null;
         InitializeUi();
-        DetectGamePath();
-        LoadConfig();
-        Activated += (_, _) => RefreshMemoryStatus();
+        if (testDirectory == null) DetectGamePath();
+        else { gameDirectory = testDirectory; txtGamePath.Text = gameDirectory; UpdateGameStatus(); }
+        Reload();
+        initialized = true;
+        Navigate(0);
+        RefreshSession();
     }
 
-    private void InitializeUi()
+    protected override void Dispose(bool disposing)
     {
-        Text = "MitaAI Launcher & Configurator";
-        ClientSize = new Size(736, 840);
-        StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        AutoScroll = true;
-        AutoScrollMargin = new Size(0, 20);
-        BackColor = BgDark;
-        ForeColor = TextSoft;
-        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-
-        int top = 16;
-        int cardLeft = 24;
-        int cardWidth = 672;
-
-        // Title Header
-        lblTitle = new Label
+        if (disposing)
         {
-            Text = "MitaAI Launcher",
-            Font = new Font("Segoe UI", 18f, FontStyle.Bold),
-            ForeColor = AccentPink,
-            Location = new Point(cardLeft, top),
-            AutoSize = true
-        };
-        Controls.Add(lblTitle);
-
-        lblSubtitle = new Label
-        {
-            Text = "Intelligent Companion Mod for MiSide • Configure AI & Launch",
-            ForeColor = TextMuted,
-            Location = new Point(cardLeft + 2, top + 34),
-            AutoSize = true,
-            UseMnemonic = false
-        };
-        Controls.Add(lblSubtitle);
-
-        top += 66;
-
-        // --- Card 1: Game & Mod Directory ---
-        var cardGame = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 82), "Game Directory & Status");
-        Controls.Add(cardGame);
-
-        txtGamePath = new TextBox
-        {
-            Location = new Point(16, 26),
-            Size = new Size(524, 26),
-            BackColor = InputBg,
-            ForeColor = TextSoft,
-            BorderStyle = BorderStyle.FixedSingle
-        };
-        cardGame.Controls.Add(txtGamePath);
-
-        btnBrowseGame = CreateStyledButton("Browse...", new Point(550, 25), new Size(106, 28));
-        btnBrowseGame.Click += (s, e) => BrowseGame();
-        cardGame.Controls.Add(btnBrowseGame);
-
-        lblGameStatus = new Label
-        {
-            Text = "Detecting game directory...",
-            Location = new Point(16, 56),
-            ForeColor = TextMuted,
-            AutoSize = true,
-            UseMnemonic = false
-        };
-        cardGame.Controls.Add(lblGameStatus);
-
-        top += 92;
-
-        // --- Card 2: AI Provider Configuration ---
-        var cardAi = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 275), "AI Provider & Connection");
-        Controls.Add(cardAi);
-
-        // Provider row
-        var lblProv = new Label { Text = "Provider:", Location = new Point(16, 28), AutoSize = true, ForeColor = TextSoft };
-        cardAi.Controls.Add(lblProv);
-
-        cmbProvider = new ComboBox
-        {
-            Location = new Point(110, 25),
-            Size = new Size(546, 28),
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cmbProvider.Items.AddRange(new object[] {
-            "Groq Cloud (Free, Ultra-Fast ~0.4s, 14,400 req/day - Recommended)",
-            "Google AI Studio / Gemini (Free Tier ~15 RPM, Generous & Smart)",
-            "OpenRouter (Free Cloud Pool - Shared Quota)",
-            "LM Studio (Local AI Server - Free, Offline & Unlimited)",
-            "Ollama (Local AI - Free, Offline & Unlimited)",
-            "Custom (OpenAI-Compatible API)",
-            "Fixture (Offline Fixed Test Line)"
-        });
-        cmbProvider.SelectedIndexChanged += (s, e) => OnProviderChanged();
-        cardAi.Controls.Add(cmbProvider);
-
-        // Model row
-        var lblMod = new Label { Text = "Model:", Location = new Point(16, 66), AutoSize = true, ForeColor = TextSoft };
-        cardAi.Controls.Add(lblMod);
-
-        cmbModel = new ComboBox
-        {
-            Location = new Point(110, 63),
-            Size = new Size(546, 28),
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cardAi.Controls.Add(cmbModel);
-
-        // Endpoint row
-        var lblEp = new Label { Text = "Endpoint:", Location = new Point(16, 104), AutoSize = true, ForeColor = TextSoft };
-        cardAi.Controls.Add(lblEp);
-
-        txtEndpoint = new TextBox
-        {
-            Location = new Point(110, 101),
-            Size = new Size(546, 26),
-            BackColor = InputBg,
-            ForeColor = TextSoft,
-            BorderStyle = BorderStyle.FixedSingle
-        };
-        cardAi.Controls.Add(txtEndpoint);
-
-        // API Key row
-        var lblKey = new Label { Text = "API Key:", Location = new Point(16, 142), AutoSize = true, ForeColor = TextSoft };
-        cardAi.Controls.Add(lblKey);
-
-        txtApiKey = new TextBox
-        {
-            Location = new Point(110, 139),
-            Size = new Size(436, 26),
-            BackColor = InputBg,
-            ForeColor = TextSoft,
-            BorderStyle = BorderStyle.FixedSingle,
-            UseSystemPasswordChar = true
-        };
-        cardAi.Controls.Add(txtApiKey);
-
-        btnToggleKey = CreateStyledButton("Show", new Point(556, 138), new Size(100, 28));
-        btnToggleKey.Click += (s, e) =>
-        {
-            txtApiKey.UseSystemPasswordChar = !txtApiKey.UseSystemPasswordChar;
-            btnToggleKey.Text = txtApiKey.UseSystemPasswordChar ? "Show" : "Hide";
-        };
-        cardAi.Controls.Add(btnToggleKey);
-
-        // MaxTokens row
-        var lblTokens = new Label { Text = "Max Tokens:", Location = new Point(16, 178), AutoSize = true, ForeColor = TextSoft };
-        cardAi.Controls.Add(lblTokens);
-
-        numMaxTokens = new NumericUpDown
-        {
-            Location = new Point(110, 175),
-            Size = new Size(120, 26),
-            Minimum = 10,
-            Maximum = 500,
-            Value = 120,
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cardAi.Controls.Add(numMaxTokens);
-
-        var lblTokenHint = new Label
-        {
-            Text = "Subtitle length limit (120 tokens ≈ 1-2 dialogue sentences)",
-            Location = new Point(240, 178),
-            AutoSize = true,
-            ForeColor = TextMuted
-        };
-        cardAi.Controls.Add(lblTokenHint);
-
-        lnkGetKey = new LinkLabel
-        {
-            Text = "Get a free API key here",
-            LinkColor = AccentPink,
-            ActiveLinkColor = Color.White,
-            Location = new Point(110, 212),
-            AutoSize = true
-        };
-        lnkGetKey.LinkClicked += (s, e) =>
-        {
-            string url = lnkGetKey.Tag as string ?? "https://console.groq.com/keys";
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        };
-        cardAi.Controls.Add(lnkGetKey);
-
-        top += 285;
-
-        // --- Card 3: Personality & Prompt ---
-        var cardPrompt = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 148), "Mita Persona & Dialogue Constraints");
-        Controls.Add(cardPrompt);
-
-        var lblPreset = new Label { Text = "Preset:", Location = new Point(16, 28), AutoSize = true, ForeColor = TextSoft };
-        cardPrompt.Controls.Add(lblPreset);
-
-        cmbPersonality = new ComboBox
-        {
-            Location = new Point(110, 25),
-            Size = new Size(546, 28),
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cmbPersonality.Items.AddRange(new object[] {
-            "Classic Mita (Friendly, Curious & Wholesome)",
-            "Playful & Teasing Mita",
-            "Sweet & Caring Companion Mita",
-            "Custom Prompt"
-        });
-        cmbPersonality.SelectedIndexChanged += (s, e) => OnPersonalityPresetChanged();
-        cardPrompt.Controls.Add(cmbPersonality);
-
-        txtSystemPrompt = new TextBox
-        {
-            Location = new Point(16, 62),
-            Size = new Size(640, 72),
-            Multiline = true,
-            ScrollBars = ScrollBars.Vertical,
-            BackColor = InputBg,
-            ForeColor = TextSoft,
-            BorderStyle = BorderStyle.FixedSingle
-        };
-        cardPrompt.Controls.Add(txtSystemPrompt);
-
-        top += 158;
-
-        // --- Card 4: Voice, Context & Memory ---
-        var cardFeatures = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 178), "Voice, Context & Memory");
-        Controls.Add(cardFeatures);
-
-        chkVoiceEnabled = new CheckBox
-        {
-            Text = "Enable Russian Voice (F5 GPU)",
-            Location = new Point(16, 28),
-            AutoSize = true,
-            Checked = true,
-            ForeColor = TextSoft
-        };
-        cardFeatures.Controls.Add(chkVoiceEnabled);
-
-        var lblVolume = new Label { Text = "Volume %:", Location = new Point(256, 30), AutoSize = true, ForeColor = TextSoft };
-        cardFeatures.Controls.Add(lblVolume);
-
-        numVoiceVolume = new NumericUpDown
-        {
-            Location = new Point(332, 26),
-            Size = new Size(72, 26),
-            Minimum = 0,
-            Maximum = 100,
-            Value = 80,
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cardFeatures.Controls.Add(numVoiceVolume);
-
-        var lblSteps = new Label { Text = "Speed:", Location = new Point(418, 30), AutoSize = true, ForeColor = TextSoft };
-        cardFeatures.Controls.Add(lblSteps);
-
-        cmbVoiceSteps = new ComboBox
-        {
-            Location = new Point(470, 26),
-            Size = new Size(186, 28),
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            BackColor = InputBg,
-            ForeColor = TextSoft
-        };
-        cmbVoiceSteps.Items.AddRange(new object[] {
-            "32 (Default Quality)",
-            "24 (~24% Faster)",
-            "16 (~48% Faster)"
-        });
-        cmbVoiceSteps.SelectedIndex = 0;
-        cardFeatures.Controls.Add(cmbVoiceSteps);
-
-        chkContextPrompt = new CheckBox
-        {
-            Text = "Send Room/Scene Context to AI (enable after room test)",
-            Location = new Point(16, 62),
-            AutoSize = true,
-            Checked = false,
-            ForeColor = TextSoft
-        };
-        cardFeatures.Controls.Add(chkContextPrompt);
-
-        chkContextDiagnostics = new CheckBox
-        {
-            Text = "Log Room Diagnostics (Ctrl+F9 / E)",
-            Location = new Point(16, 94),
-            AutoSize = true,
-            Checked = true,
-            ForeColor = TextSoft
-        };
-        cardFeatures.Controls.Add(chkContextDiagnostics);
-
-        chkMemoryEnabled = new CheckBox
-        {
-            Text = "Save Memory Across Sessions",
-            Location = new Point(332, 94),
-            AutoSize = true,
-            Checked = true,
-            ForeColor = TextSoft
-        };
-        cardFeatures.Controls.Add(chkMemoryEnabled);
-
-        lblMemoryStatus = new Label
-        {
-            Text = "Saved memory: checking...",
-            Location = new Point(16, 134),
-            AutoSize = true,
-            ForeColor = TextMuted,
-            UseMnemonic = false
-        };
-        cardFeatures.Controls.Add(lblMemoryStatus);
-
-        btnClearMemory = CreateStyledButton("Clear Saved Memory", new Point(496, 128), new Size(160, 30));
-        btnClearMemory.Click += (s, e) => ClearSavedMemory();
-        cardFeatures.Controls.Add(btnClearMemory);
-
-        top += 188;
-
-        // --- Card 5: Interactive Test Section ---
-        var cardTest = CreateCard(new Point(cardLeft, top), new Size(cardWidth, 110), "Test Connection");
-        Controls.Add(cardTest);
-
-        btnTest = CreateStyledButton("⚡ Test AI Connection", new Point(16, 24), new Size(180, 32));
-        btnTest.Click += async (s, e) => await TestConnectionAsync();
-        cardTest.Controls.Add(btnTest);
-
-        lblTestStatus = new Label
-        {
-            Text = "Ready to test.",
-            Location = new Point(208, 30),
-            ForeColor = TextMuted,
-            AutoSize = true
-        };
-        cardTest.Controls.Add(lblTestStatus);
-
-        txtTestOutput = new TextBox
-        {
-            Location = new Point(16, 64),
-            Size = new Size(640, 32),
-            ReadOnly = true,
-            BackColor = InputBg,
-            ForeColor = AccentPink,
-            BorderStyle = BorderStyle.FixedSingle,
-            Text = "Mita's reply preview will appear here..."
-        };
-        cardTest.Controls.Add(txtTestOutput);
-
-        top += 122;
-
-        // --- Footer Buttons (Centered with generous margin) ---
-        btnSave = CreateStyledButton("💾 Save Configuration", new Point(140, top), new Size(200, 42));
-        btnSave.Click += (s, e) => SaveConfig(true);
-        Controls.Add(btnSave);
-
-        btnLaunch = new Button
-        {
-            Text = "🎮 Play MiSide",
-            Location = new Point(360, top),
-            Size = new Size(220, 42),
-            BackColor = AccentPink,
-            ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat,
-            Font = new Font("Segoe UI", 11f, FontStyle.Bold),
-            Cursor = Cursors.Hand
-        };
-        btnLaunch.FlatAppearance.BorderSize = 0;
-        btnLaunch.Click += (s, e) => LaunchGame();
-        Controls.Add(btnLaunch);
-    }
-
-    private static GroupBox CreateCard(Point location, Size size, string text)
-    {
-        return new GroupBox
-        {
-            Text = "  " + text.Replace("&", "&&") + "  ",
-            Location = location,
-            Size = size,
-            BackColor = CardBg,
-            ForeColor = AccentPink,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
-        };
-    }
-
-    private static Button CreateStyledButton(string text, Point location, Size size)
-    {
-        var btn = new Button
-        {
-            Text = text,
-            Location = location,
-            Size = size,
-            BackColor = BorderPurple,
-            ForeColor = TextSoft,
-            FlatStyle = FlatStyle.Flat,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
-            Cursor = Cursors.Hand
-        };
-        btn.FlatAppearance.BorderColor = AccentPink;
-        btn.FlatAppearance.BorderSize = 1;
-        return btn;
+            poll.Dispose();
+            tips.Dispose();
+            fieldFont?.Dispose();
+            sample.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private void DetectGamePath()
@@ -527,6 +137,7 @@ public sealed class MainForm : Form
         configPath = Path.Combine(gameDirectory, @"BepInEx\config\local.mitaai.probe.cfg");
         memoryPath = Path.Combine(gameDirectory, @"BepInEx\config\MitaAI\conversation-memory.json");
 
+        pluginVersion = "Not installed";
         if (exeExists && pluginExists)
         {
             string version = "installed";
@@ -544,8 +155,9 @@ public sealed class MainForm : Form
                 // Keep generic label if version metadata cannot be read.
             }
 
+            pluginVersion = version;
             lblGameStatus.Text = $"Status: MiSide found & MitaAI Plugin installed ({version})";
-            lblGameStatus.ForeColor = Color.LightGreen;
+            lblGameStatus.ForeColor = Mint;
         }
         else if (exeExists)
         {
@@ -568,12 +180,12 @@ public sealed class MainForm : Form
             Description = "Select MiSide game folder (containing MiSideFull.exe)",
             SelectedPath = gameDirectory
         };
-        if (fbd.ShowDialog() == DialogResult.OK)
+        if (fbd.ShowDialog() == DialogResult.OK && AllowDiscard())
         {
             gameDirectory = fbd.SelectedPath;
             txtGamePath.Text = gameDirectory;
             UpdateGameStatus();
-            LoadConfig();
+            Reload();
         }
     }
 
@@ -581,6 +193,7 @@ public sealed class MainForm : Form
     {
         // Never carry credentials or a custom address over to another provider or installation.
         txtApiKey.Clear();
+        txtApiKey.PlaceholderText = "";
         txtApiKey.UseSystemPasswordChar = true;
         btnToggleKey.Text = "Show";
         txtEndpoint.Clear();
@@ -684,10 +297,11 @@ public sealed class MainForm : Form
     {
         if (lblMemoryStatus == null || btnClearMemory == null) return;
         var status = LauncherConfigFile.ReadMemoryStatus(memoryPath);
+        memorySummary = status.IsCorrupt ? "Check memory file" : $"{status.TurnsCount} messages  ·  {status.FactsCount} facts";
         if (!status.Exists)
         {
             lblMemoryStatus.Text = "Saved memory: none yet";
-            lblMemoryStatus.ForeColor = TextMuted;
+            lblMemoryStatus.ForeColor = Quiet;
             btnClearMemory.Enabled = false;
         }
         else if (status.IsCorrupt)
@@ -699,7 +313,7 @@ public sealed class MainForm : Form
         else
         {
             lblMemoryStatus.Text = $"Saved memory: {status.TurnsCount} turns, {status.FactsCount} player facts";
-            lblMemoryStatus.ForeColor = Color.LightGreen;
+            lblMemoryStatus.ForeColor = Mint;
             btnClearMemory.Enabled = true;
         }
     }
@@ -772,7 +386,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        var sections = LauncherConfigFile.ReadSectionValues(File.ReadAllLines(configPath));
+        var sections = LauncherConfigFile.ReadSectionValues(loadedFile.Split('\n'));
         string providerStr = LauncherConfigFile.TryGetValue(sections, "AI", "Provider", out string p) ? p : "Groq";
         string modelStr = LauncherConfigFile.TryGetValue(sections, "AI", "Model", out string m) ? m : "";
         string endpointStr = LauncherConfigFile.TryGetValue(sections, "AI", "EndpointUrl", out string ep) ? ep : "";
@@ -836,7 +450,8 @@ public sealed class MainForm : Form
         RefreshMemoryStatus();
     }
 
-    private bool SaveConfig(bool notify = false)
+
+    private Dictionary<string, IReadOnlyDictionary<string, string>> GetValues()
     {
         string providerName = cmbProvider.SelectedIndex switch
         {
@@ -854,7 +469,7 @@ public sealed class MainForm : Form
         int voiceSteps = GetSelectedVoiceSteps();
         string voiceVolumeStr = LauncherConfigFile.FormatVolume((int)numVoiceVolume.Value);
 
-        var updatesBySection = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+        return new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
         {
             ["AI"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -879,128 +494,32 @@ public sealed class MainForm : Form
             {
                 ["ContextCaptureEnabled"] = chkContextDiagnostics.Checked ? "true" : "false"
             },
+            ["Interaction"] = new Dictionary<string, string>
+            {
+                ["Key"] = interactionKey.Text,
+                ["HistoryKey"] = historyKey.Text,
+                ["Range"] = range.Value.ToString(CultureInfo.InvariantCulture)
+            },
             ["Memory"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
+                ["MaxLoadedPromptTurns"] = promptCount.Value.ToString(CultureInfo.InvariantCulture),
                 ["Enabled"] = chkMemoryEnabled.Checked ? "true" : "false"
             }
         };
 
-        try
-        {
-            string dir = Path.GetDirectoryName(configPath)!;
-            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+    }
 
-            if (File.Exists(configPath))
-            {
-                var updatedLines = LauncherConfigFile.UpdateIniLines(File.ReadAllLines(configPath), updatesBySection);
-                File.WriteAllLines(configPath, updatedLines, new UTF8Encoding(false));
-            }
-            else
-            {
-                string content = $@"## Settings file for MitaAI Plugin
-## Plugin GUID: local.mitaai.probe
-
-[AI]
-
-## AI provider to use: Groq, Gemini, OpenRouter, LMStudio, Ollama, Custom, Fixture.
-# Setting type: AIProvider
-# Default value: Groq
-# Acceptable values: Groq, Gemini, OpenRouter, LMStudio, Ollama, Custom, Fixture
-Provider = {providerName}
-
-## Custom API endpoint URL. Leave empty to use provider default.
-# Setting type: String
-# Default value: 
-EndpointUrl = {txtEndpoint.Text.Trim()}
-
-## Model identifier. Leave empty to use provider default.
-# Setting type: String
-# Default value: 
-Model = {cmbModel.Text.Trim()}
-
-## API key (required for cloud providers or authenticated Custom endpoints).
-# Setting type: String
-# Default value: 
-ApiKey = {txtApiKey.Text.Trim()}
-
-## System prompt defining Mita's character and response constraints.
-# Setting type: String
-# Default value:
-SystemPrompt = {sanitizedPrompt}
-
-## Maximum tokens to generate for Mita's reply (10-500).
-# Setting type: Int32
-# Default value: 120
-MaxTokens = {(int)numMaxTokens.Value}
-
-## Temperature for sampling (0.0 to 2.0).
-# Setting type: Single
-# Default value: 0.7
-Temperature = 0.7
-
-## Timeout in seconds for AI requests (3-120).
-# Setting type: Single
-# Default value: 25
-TimeoutSeconds = 25
-
-[Voice]
-
-Enabled = {(chkVoiceEnabled.Checked ? "true" : "false")}
-Volume = {voiceVolumeStr}
-Steps = {voiceSteps}
-
-[Context]
-
-IncludeInPrompt = {(chkContextPrompt.Checked ? "true" : "false")}
-
-[Diagnostics]
-
-ContextCaptureEnabled = {(chkContextDiagnostics.Checked ? "true" : "false")}
-
-[Memory]
-
-Enabled = {(chkMemoryEnabled.Checked ? "true" : "false")}
-MaxLoadedPromptTurns = 6
-
-[Interaction]
-
-## Open the message field when the nearby Mita prompt is available.
-# Setting type: KeyCode
-# Default value: E
-Key = E
-
-## Maximum camera-to-model-center distance in Unity units (0.8-3).
-# Setting type: Single
-# Default value: 2
-Range = 2
-
-[Test]
-
-## Fixed diagnostic reply; used when AI Provider is set to Fixture.
-# Setting type: String
-# Default value: Hello! I'm right here.
-Line = Hello! I'm right here.
-
-## Caption duration in seconds (2-30).
-# Setting type: Single
-# Default value: 8
-DurationSeconds = 8
-";
-                File.WriteAllText(configPath, content, new UTF8Encoding(false));
-            }
-
-            if (notify) MessageBox.Show("Configuration saved successfully to:\n" + configPath, "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show("Failed to save config: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return false;
-        }
+    private void ResetTest()
+    {
+        testRevision++;
+        lblTestStatus.Text = "Ready to test";
+        lblTestStatus.ForeColor = Quiet;
+        txtTestOutput.Clear();
     }
 
     private async Task TestConnectionAsync()
     {
+        int revision = testRevision;
         btnTest.Enabled = false;
         lblTestStatus.Text = "Sending request to AI...";
         lblTestStatus.ForeColor = Color.Yellow;
@@ -1065,15 +584,16 @@ DurationSeconds = 8
 
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
-            var response = await client.SendAsync(request);
+            using var response = await client.SendAsync(request);
             string responseJson = await response.Content.ReadAsStringAsync();
+            if (revision != testRevision || IsDisposed) return;
             sw.Stop();
 
             if (!response.IsSuccessStatusCode)
             {
                 lblTestStatus.Text = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} ({sw.ElapsedMilliseconds}ms)";
                 lblTestStatus.ForeColor = Color.Salmon;
-                txtTestOutput.Text = "Error: " + responseJson;
+                txtTestOutput.Text = "Check the selected model, API key and provider quota.";
             }
             else
             {
@@ -1096,46 +616,22 @@ DurationSeconds = 8
                 {
                     lblTestStatus.Text = "Received empty response choices.";
                     lblTestStatus.ForeColor = Color.Yellow;
-                    txtTestOutput.Text = responseJson;
+                    txtTestOutput.Text = "No reply text was returned.";
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
+            if (revision != testRevision || IsDisposed) return;
             sw.Stop();
             lblTestStatus.Text = $"Connection Failed ({sw.ElapsedMilliseconds}ms)";
             lblTestStatus.ForeColor = Color.Salmon;
-            txtTestOutput.Text = "Error: " + ex.Message;
+            txtTestOutput.Text = "Check the endpoint and make sure the server is running.";
         }
         finally
         {
-            btnTest.Enabled = true;
+            if (!IsDisposed) btnTest.Enabled = true;
         }
     }
 
-    private void LaunchGame()
-    {
-        if (!SaveConfig(false)) return;
-        string exe = Path.Combine(gameDirectory, "MiSideFull.exe");
-        if (!File.Exists(exe))
-        {
-            MessageBox.Show("Cannot find MiSideFull.exe at:\n" + exe, "Game Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = exe,
-                WorkingDirectory = gameDirectory,
-                UseShellExecute = true
-            });
-            WindowState = FormWindowState.Minimized;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show("Failed to launch game: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
 }
