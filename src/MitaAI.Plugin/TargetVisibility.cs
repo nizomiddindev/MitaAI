@@ -15,10 +15,46 @@ internal static class TargetVisibility
         => float.IsFinite(distance) && float.IsFinite(maximum) && distance >= 0
             && maximum > 0 && distance <= maximum;
 
+    internal static float AimPadding(float configured, bool retained)
+    {
+        float padding = float.IsFinite(configured) ? Math.Clamp(configured, 0, 0.3f) : 0.14f;
+        return retained && padding > 0 ? padding + 0.08f : padding;
+    }
+
+    // A small near miss can count, but the visibility ray must still reach the original
+    // bounds. Ending the ray on the padded box would let a thin wall disappear.
+    internal static bool TryAimPoint(SpatialPoint origin, SpatialPoint direction, SpatialPoint min,
+        SpatialPoint max, SpatialPoint? head, float padding, out SpatialPoint point, out bool direct)
+    {
+        point = default;
+        direct = false;
+        if (!float.IsFinite(padding) || padding < 0 || !IncludeHead(ref min, ref max, head)) return false;
+        direct = TryAimDistance(origin, direction, min, max, out float t);
+        if (!direct)
+        {
+            if (padding == 0 || !TryAimDistance(origin, direction,
+                new(min.X - padding, min.Y - padding, min.Z - padding),
+                new(max.X + padding, max.Y + padding, max.Z + padding), out t)) return false;
+            float depth = ((min.X + max.X) * .5f - origin.X) * direction.X
+                        + ((min.Y + max.Y) * .5f - origin.Y) * direction.Y
+                        + ((min.Z + max.Z) * .5f - origin.Z) * direction.Z;
+            if (depth <= 0) return false;
+        }
+        point = new(Math.Clamp(origin.X + t * direction.X, min.X, max.X),
+            Math.Clamp(origin.Y + t * direction.Y, min.Y, max.Y),
+            Math.Clamp(origin.Z + t * direction.Z, min.Z, max.Z));
+        return Finite(point);
+    }
+
     internal static bool TryAimDistanceNearHead(SpatialPoint origin, SpatialPoint direction,
         SpatialPoint min, SpatialPoint max, SpatialPoint? head, out float distance)
     {
         distance = 0;
+        return IncludeHead(ref min, ref max, head) && TryAimDistance(origin, direction, min, max, out distance);
+    }
+
+    private static bool IncludeHead(ref SpatialPoint min, ref SpatialPoint max, SpatialPoint? head)
+    {
         if (!Finite(min) || !Finite(max) || min.X > max.X || min.Y > max.Y || min.Z > max.Z) return false;
         if (head is SpatialPoint point)
         {
@@ -28,7 +64,7 @@ internal static class TargetVisibility
             min = new SpatialPoint(Math.Min(min.X, point.X - radius), Math.Min(min.Y, point.Y - radius), Math.Min(min.Z, point.Z - radius));
             max = new SpatialPoint(Math.Max(max.X, point.X + radius), Math.Max(max.Y, point.Y + radius), Math.Max(max.Z, point.Z + radius));
         }
-        return TryAimDistance(origin, direction, min, max, out distance);
+        return true;
     }
 
     internal static bool TryAimDistance(SpatialPoint origin, SpatialPoint direction, SpatialPoint min, SpatialPoint max, out float distance)

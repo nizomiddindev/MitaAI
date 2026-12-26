@@ -116,6 +116,30 @@ internal sealed class NativePresentation
         || (controller.dialogueTextNow != null && controller.dialogueTextNow.isActiveAndEnabled)
         || (controller.dialogueChanger != null && controller.dialogueChanger.play));
 
+    private readonly DialogueSkipPolicy skip = new();
+    private bool skipFaulted;
+
+    internal void TrySkipStoryLine()
+    {
+        if (skipFaulted || controller == null) return;
+        try
+        {
+            var line = controller.dialogueTextNow;
+            if (line == null || !line.isActiveAndEnabled || line.scrgc != controller) return;
+            var scene = line.gameObject.scene;
+            if (!scene.isLoaded || scene.handle != UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle) return;
+            if (!DialogueSkipPolicy.CanAdvance(IsPaused, HasActiveTurn, controller.cutsceneRun, controller.photomode,
+                controller.tetrisPlay, controller.isLoadingPause, controller.dialogueChanger != null && controller.dialogueChanger.play)) return;
+            if (skip.TryAdvance(line, scene.name, Time.unscaledTime))
+                Plugin.Logger.LogInfo($"MITAAI_DEV_SKIP_REQUEST id={line.GetInstanceID()} printed={line.stop} voiced={line.audioVoice != null}");
+        }
+        catch (Exception ex)
+        {
+            skipFaulted = true;
+            Plugin.Logger.LogWarning("MITAAI_DEV_SKIP_UNAVAILABLE error=" + ex.GetType().Name);
+        }
+    }
+
     internal bool TryBeginPlayerTurn(PlayerMove player, MitaPerson mita, Camera camera, string message, float timeoutSeconds = 30f)
     {
         CancelTurn();
@@ -482,6 +506,8 @@ internal sealed class NativePresentation
 
     internal void Reset()
     {
+        skip.Reset();
+        skipFaulted = false;
         CancelTurn();
         ClearReply();
         if (ui != null) Object.Destroy(ui);

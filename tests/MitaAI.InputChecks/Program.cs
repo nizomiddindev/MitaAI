@@ -315,6 +315,96 @@ Check(!TargetVisibility.TryAimDistanceNearHead(new SpatialPoint(0, 0, 0), forwar
     new SpatialPoint(float.NaN, 0, 0), out _), "invalid head position rejected");
 Check(TargetVisibility.TryAimDistanceNearHead(new SpatialPoint(0, 0, 0), forward, boxMin, boxMax,
     null, out aimDistance) && aimDistance == 1, "non-humanoid target keeps original bounds");
+float initialPad = TargetVisibility.AimPadding(.14f, false);
+float retainedPad = TargetVisibility.AimPadding(.14f, true);
+Check(TargetVisibility.TryAimPoint(new(0, 0, 0), forward, boxMin, boxMax, null, initialPad,
+    out var hitPoint, out bool directAim) && directAim && hitPoint == new SpatialPoint(0, 0, 1),
+    "direct aim uses the original surface");
+Check(TargetVisibility.TryAimPoint(new(1.12f, 0, 0), forward, boxMin, boxMax, null, initialPad,
+    out hitPoint, out directAim) && !directAim && hitPoint == new SpatialPoint(1, 0, 1),
+    "side tolerance still checks line of sight to the actual box");
+Check(!TargetVisibility.TryAimPoint(new(1.18f, 0, 0), forward, boxMin, boxMax, null, initialPad, out _, out _)
+    && TargetVisibility.TryAimPoint(new(1.18f, 0, 0), forward, boxMin, boxMax, null, retainedPad, out _, out _),
+    "small crosshair drift retains only an already acquired target");
+Check(!TargetVisibility.TryAimPoint(new(1.24f, 0, 0), forward, boxMin, boxMax, null, retainedPad, out _, out _),
+    "deliberately looking away drops target");
+Check(!TargetVisibility.TryAimPoint(new(0, 0, 3.1f), forward, boxMin, boxMax, null, retainedPad, out _, out _),
+    "expanded box behind camera cannot acquire");
+Check(TargetVisibility.TryAimPoint(new(0, 1.5f, 0), forward, boxMin, boxMax, new(0, 1.2f, 2),
+    initialPad, out _, out directAim) && !directAim, "tolerance applies to animated heads");
+Check(TargetVisibility.AimPadding(0, true) == 0 && TargetVisibility.AimPadding(float.NaN, false) == .14f
+    && TargetVisibility.AimPadding(10, false) == .3f, "aim setting handles disabled, malformed and large values");
+Check(!TargetVisibility.TryAimPoint(new(0, 0, 0), forward, boxMax, boxMin, null, initialPad, out _, out _),
+    "padding cannot repair reversed bounds");
+
+{
+    const string scene3 = "Scene 3 - WeTogether", scene4 = "Scene 4 - StartSecret";
+    var skip = new DialogueSkipPolicy();
+    for (int gate = -1; gate < 7; gate++)
+        Check(DialogueSkipPolicy.CanAdvance(gate == 0, gate == 1, gate == 2, gate == 3, gate == 4, gate == 5, gate == 6)
+            == (gate == -1), $"developer dialogue gate {gate}");
+    var audio = new AudioSource { clip = new object(), isPlaying = true };
+    var line = new Dialogue_3DText { audioVoice = new object(), voicePlay = true,
+        sounds = new DataValues_Sounds { audioSource = audio } };
+    Check(!skip.TryAdvance(line, scene4, 1) && audio.isPlaying && line.indexChar == 1 && line.timeFinish == 1,
+        "never interrupt an unrelated clip or change its line");
+    line.audioVoice = audio.clip;
+    Check(!skip.TryAdvance(line, "SceneMenu", 1) && audio.isPlaying, "no menu skip");
+    line.voicePlay = false;
+    Check(!skip.TryAdvance(line, scene4, 1) && audio.isPlaying, "active audio without ownership is preserved");
+    line.voicePlay = true;
+    Check(skip.TryAdvance(line, scene4, 1) && !audio.isPlaying && line.indexChar == 4 && line.textPrintNow == "Hell"
+        && line.timePrint == 0 && line.timeFinish == 0 && !line.stop && !line.eventFinishOk,
+        "skip leaves the final symbol and completion flags for native Update");
+    var next = new Dialogue_3DText { id = 12, stop = true, textPrintNow = "Hello", indexChar = 5 };
+    Check(!skip.TryAdvance(next, scene4, 1.1f), "held shortcut rate limit");
+    Check(!skip.TryAdvance(line, scene4, 2), "same line is never advanced twice");
+    Check(skip.TryAdvance(next, scene4, 2) && next.timeFinish == 0 && next.indexChar == 5
+        && next.textPrintNow == "Hello", "printed line only trims its remaining delay");
+    skip.Reset();
+    Check(skip.TryAdvance(next, scene3, 0), "scene reset releases old cooldown and ID");
+    Check(!skip.TryAdvance(new() { eventFinishOk = true }, scene3, 3), "completed line ignored");
+    Check(!skip.TryAdvance(new() { textPrint = "" }, scene3, 3), "uninitialized text ignored");
+    Check(!skip.TryAdvance(new() { indexChar = 9 }, scene3, 3), "invalid symbol position ignored");
+    Check(!skip.TryAdvance(new() { timeFinish = float.NaN }, scene3, 3)
+        && !skip.TryAdvance(new() { timeFinish = 999 }, scene3, 3), "special or invalid delays preserved");
+    Check(!skip.TryAdvance(new() { textPrint = "Hi 👋" }, scene3, 3), "do not split a surrogate pair");
+}
+{
+    var highlight = new InteractionOutline();
+    var first = new MitaPerson { animMita = new Animator() };
+    var body = new SkinnedMeshRenderer { sharedMesh = new Mesh { subMeshCount = 2 } };
+    var root = first.animMita.gameObject;
+    root.meshes = [body, new() { enabled = false }, new() { sharedMesh = null }];
+    root.outline = new EPOOutline.Outlinable();
+    highlight.Show(first);
+    var owner = GameObject.lastOwner!;
+    var effect = owner.outline!;
+    Check(owner.activeInHierarchy && effect.OutlineTargets.Count == 2
+        && effect.OutlineTargets.All(t => t.Mesh == body) && effect.OutlineTargets[1].Index == 1,
+        "only active skinned submeshes receive outline targets");
+    Check(effect.RenderStyle == EPOOutline.RenderStyle.FrontBack && effect.FrontParameters.Enabled
+        && effect.FrontParameters.Color == Color.white && !effect.BackParameters.Enabled, "white visible-surface outline");
+    Check(root.outline.OutlineTargets.Count == 0 && root.outline.BackParameters.Enabled,
+        "native outline settings untouched");
+    highlight.Show(first);
+    Check(GameObject.lastOwner == owner && !owner.destroyed, "continuous hover reuses its owner");
+    highlight.Show(null);
+    Check(owner.destroyed && !owner.activeInHierarchy && !root.destroyed, "losing hover releases only the mod object");
+    var replacement = new SkinnedMeshRenderer();
+    root.meshes = [replacement];
+    highlight.Show(first);
+    Check(GameObject.lastOwner!.outline!.OutlineTargets.Single().Mesh == replacement, "hover refreshes changed outfit");
+    var previous = GameObject.lastOwner;
+    highlight.Show(new MitaPerson());
+    Check(previous.destroyed && GameObject.lastOwner.destroyed, "missing mesh fails cleanly after target change");
+    highlight.ResetScene();
+    highlight.Show(first);
+    Check(!GameObject.lastOwner.destroyed, "a new scene retries the optional effect");
+    highlight.Clear();
+    highlight.Clear();
+    Check(GameObject.lastOwner.destroyed, "outline cleanup is repeatable");
+}
 var screen = new ScreenSubtitleState();
 screen.Begin("hello", 10, 2);
 Check(screen.Active && screen.Visible(10) == "", "screen reveal starts empty");

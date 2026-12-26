@@ -15,10 +15,27 @@ namespace UnityEngine
         internal bool isLoaded = true;
         internal bool IsValid() => isValid;
     }
-    internal sealed class GameObject { internal Scene scene = new(); internal bool activeInHierarchy = true; }
+    internal sealed class GameObject
+    {
+        internal Scene scene = new();
+        internal bool activeInHierarchy = true;
+        internal bool destroyed;
+        internal SkinnedMeshRenderer[] meshes = [];
+        internal EPOOutline.Outlinable? outline;
+        internal static GameObject? lastOwner;
+        internal GameObject() { }
+        internal GameObject(string name) { lastOwner = this; }
+        internal void SetActive(bool active) => activeInHierarchy = active;
+        internal EPOOutline.Outlinable AddComponent(Type type) => outline = new();
+        internal SkinnedMeshRenderer[] GetComponentsInChildren(Type type, bool inactive) => meshes;
+    }
+    internal static class Object { internal static void Destroy(GameObject item) => item.destroyed = true; }
+    internal sealed class Animator { internal GameObject gameObject = new(); }
+    internal enum Color { unset, white }
     internal sealed class AnimationCurve { internal float Evaluate(float time) => 1f; }
     internal sealed class Mesh
     {
+        internal int subMeshCount = 1;
         private readonly string[] shapeNames;
         internal Mesh(params string[] names) => shapeNames = names.Length > 0 ? names : new[] { "O", "Smile" };
         internal int blendShapeCount => shapeNames.Length;
@@ -37,13 +54,76 @@ namespace UnityEngine
     {
         internal GameObject gameObject = new();
         internal bool isPlaying;
+        internal object? clip;
+        internal void Stop() => isPlaying = false;
     }
+}
+
+internal sealed class DataValues_Sounds
+{
+    internal UnityEngine.AudioSource? audioSource;
+}
+
+internal sealed class Dialogue_3DText
+{
+    internal int id = 11;
+    internal int GetInstanceID() => id;
+    internal int indexChar = 1;
+    internal string textPrint = "Hello";
+    internal string textPrintNow = "H";
+    internal bool eventFinishOk, stop, voicePlay;
+    internal float timePrint = .05f, timeFinish = 1f;
+    internal object? audioVoice;
+    internal DataValues_Sounds? sounds;
 }
 
 internal sealed class MitaPerson
 {
+    internal int GetInstanceID() => GetHashCode();
+    internal UnityEngine.Animator? animMita;
     internal UnityEngine.GameObject gameObject = new();
     internal UnityEngine.SkinnedMeshRenderer? meshHead;
+}
+
+namespace Il2CppInterop.Runtime
+{
+    internal static class Il2CppType
+    {
+        internal static Type Of<T>() => typeof(T);
+        internal static T? TryCast<T>(this object obj) where T : class => obj as T;
+    }
+}
+
+namespace EPOOutline
+{
+    internal enum RenderStyle { Single, FrontBack }
+    internal enum OutlinableDrawingMode { Normal }
+    internal sealed record OutlineTarget(UnityEngine.SkinnedMeshRenderer Mesh, int Index);
+    internal sealed class OutlineStyle
+    {
+        internal bool Enabled = true;
+        internal UnityEngine.Color Color;
+        internal float DilateShift, BlurShift;
+    }
+    internal sealed class Outlinable
+    {
+        internal RenderStyle RenderStyle;
+        internal OutlinableDrawingMode DrawingMode;
+        internal OutlineStyle FrontParameters = new(), BackParameters = new();
+        internal List<OutlineTarget> OutlineTargets = [];
+    }
+}
+
+namespace MitaAI.Plugin
+{
+    internal static class Plugin
+    {
+        internal static class Logger
+        {
+            internal static void LogInfo(string message) { }
+            internal static void LogWarning(string message) { }
+        }
+    }
 }
 
 internal sealed class Audio_BlendShapeVoice_Intensity

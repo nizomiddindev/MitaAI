@@ -10,6 +10,8 @@
     <Compile Include="../../src/MitaAI.Plugin/ComposerState.cs" Link="ComposerState.cs" />
     <Compile Include="../../src/MitaAI.Plugin/PlayerInputLease.cs" Link="PlayerInputLease.cs" />
     <Compile Include="../../src/MitaAI.Plugin/TargetVisibility.cs" Link="TargetVisibility.cs" />
+    <Compile Include="../../src/MitaAI.Plugin/DialogueSkipPolicy.cs" Link="DialogueSkipPolicy.cs" />
+    <Compile Include="../../src/MitaAI.Plugin/InteractionOutline.cs" Link="InteractionOutline.cs" />
     <Compile Include="../../src/MitaAI.Plugin/NativeTemplatePolicy.cs" Link="NativeTemplatePolicy.cs" />
     <Compile Include="../../src/MitaAI.Plugin/RoundedMask.cs" Link="RoundedMask.cs" />
     <Compile Include="../../src/MitaAI.Plugin/SubtitleTurnState.cs" Link="SubtitleTurnState.cs" />

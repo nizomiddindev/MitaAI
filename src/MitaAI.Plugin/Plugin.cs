@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace MitaAI.Plugin;
 
-[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.3")]
+[BepInPlugin("local.mitaai.probe", "MitaAI Test Plugin", "0.6.4")]
 public sealed class Plugin : BasePlugin
 {
     internal static ManualLogSource Logger = null!;
@@ -20,6 +20,9 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<string> TestLine = null!;
     internal static ConfigEntry<float> Duration = null!;
     internal static ConfigEntry<float> InteractionRange = null!;
+    internal static ConfigEntry<float> AimPadding = null!;
+    internal static ConfigEntry<bool> HoverOutline = null!;
+    internal static ConfigEntry<bool> DialogueSkip = null!;
     internal static ConfigEntry<bool> VoiceEnabled = null!;
     internal static ConfigEntry<string> VoiceProjectDirectory = null!;
     internal static ConfigEntry<float> VoiceVolume = null!;
@@ -45,6 +48,9 @@ public sealed class Plugin : BasePlugin
         TestKey = Config.Bind("Interaction", "Key", KeyCode.E, "Open the message field when the nearby Mita prompt is available.");
         HistoryKey = Config.Bind("Interaction", "HistoryKey", KeyCode.H, "Open or close the chat history overlay.");
         InteractionRange = Config.Bind("Interaction", "Range", 2f, "Maximum camera-to-model-center distance in Unity units (0.8-3).");
+        AimPadding = Config.Bind("Interaction", "AimPadding", 0.14f, "Extra aim tolerance in metres (0-0.3). Zero restores precise aiming.");
+        HoverOutline = Config.Bind("Interaction", "HoverOutline", true, "Show a white outline when Talk to Mita is available.");
+        DialogueSkip = Config.Bind("Developer", "DialogueSkip", true, "Experimental. Hold Ctrl+F8 to advance active apartment story lines. May affect story timing.");
         TestLine = Config.Bind("Test", "Line", "Hello! I'm right here.", "Fixed diagnostic reply; used when AI Provider is set to Fixture.");
         Duration = Config.Bind("Test", "DurationSeconds", 8f, "Caption duration in seconds (2-30).");
         VoiceEnabled = Config.Bind("Voice", "Enabled", true, "Enable the existing local GPU F5 Russian voice. Other languages remain text-only.");
@@ -70,7 +76,7 @@ public sealed class Plugin : BasePlugin
         AITimeoutSeconds = Config.Bind("AI", "TimeoutSeconds", 25f, "Timeout in seconds for AI requests (3-120).");
 
         AddComponent<MitaAITestBehaviour>();
-        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.3 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
+        Log.LogInfo($"MITAAI_PLUGIN_LOADED version=0.6.4 mode=ai-chat provider={AIProviderSetting.Value} interaction=nearby-aimed ui=screen-subtitle voice={VoiceEnabled.Value} voiceSteps={LocalVoiceClient.NormalizeSteps(VoiceSteps.Value)} contextDiagnostics={ContextCaptureEnabled.Value} contextPrompt={ContextPromptEnabled.Value} memory={MemoryEnabled.Value} questDriver=False");
     }
 }
 
@@ -102,6 +108,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     private Renderer? captionRenderer;
     private bool headAnchor;
     private TargetMatch? promptMatch;
+    private readonly InteractionOutline hover = new();
     private float nextPromptScan;
     private float promptOpacity;
     private float composerOpenedAt;
@@ -167,6 +174,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
             string current = SceneManager.GetActiveScene().handle.ToString();
             if (current != sceneStamp)
             {
+                hover.ResetScene();
                 CancelActiveAiRequest();
                 ResetBinding(restoreCursor: false);
                 native.Reset();
@@ -251,13 +259,24 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                 CloseComposer("game-control-changed", restoreCursor: false, deferCursorRecovery: true);
                 native.HideComposer();
             }
-            if (!composer.IsOpen && !historyOpen && Time.unscaledTime >= nextPromptScan)
+            if (!composer.IsOpen && !historyOpen && Plugin.DialogueSkip.Value && Input.GetKey(KeyCode.F8)
+                && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)))
+                native.TrySkipStoryLine();
+
+            if (composer.IsOpen || historyOpen || native.IsPaused || native.StoryBusy || native.HasActiveTurn)
             {
-                nextPromptScan = Time.unscaledTime + 0.1f;
-                var camera = Camera.main;
-                promptMatch = !native.StoryBusy && !native.HasActiveTurn && camera != null && FindPlayer(camera) != null ? FindTarget(camera, false) : null;
+                promptMatch = null;
+                interactionRequestedUntil = 0;
+                nextPromptScan = 0;
             }
-            promptOpacity = Mathf.MoveTowards(promptOpacity, !composer.IsOpen && !historyOpen && !native.HasActiveTurn && promptMatch != null ? 1 : 0,
+            else if (Time.unscaledTime >= nextPromptScan)
+            {
+                nextPromptScan = Time.unscaledTime + 0.08f;
+                var camera = Camera.main;
+                promptMatch = camera != null && FindPlayer(camera) != null ? FindTarget(camera, false) : null;
+            }
+            hover.Show(Plugin.HoverOutline.Value ? promptMatch?.Mita : null);
+            promptOpacity = Mathf.MoveTowards(promptOpacity, promptMatch != null ? 1 : 0,
                 Time.unscaledDeltaTime / 0.16f);
             native.Tick(composer.IsOpen, composer.DisplayWindow(), Ease(promptOpacity), Plugin.TestKey.Value.ToString(), historyOpen);
             TickVoice();
@@ -295,6 +314,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         {
             if (native.StoryBusy)
             {
+                hover.Show(null);
                 CancelVoice();
                 native.Hide();
                 if (historyOpen) CloseHistory();
@@ -356,10 +376,14 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     {
         TargetMatch? chosen = null;
         float distance = float.MaxValue;
+        bool chosenDirect = false;
         float range = Mathf.Clamp(Plugin.InteractionRange.Value, 0.8f, 3f);
         foreach (var mita in candidates)
         {
             if (mita == null || !mita.gameObject.activeInHierarchy || !mita.gameObject.scene.isLoaded) continue;
+            bool retained = promptMatch != null && promptMatch.Mita == mita && promptMatch.Camera == camera;
+            float padding = TargetVisibility.AimPadding(Plugin.AimPadding.Value, retained);
+            float reach = retained && padding > 0 ? Mathf.Min(3f, range + 0.15f) : range;
             var model = mita.animMita != null ? mita.animMita.transform : mita.transform;
             var head = mita.animMita != null && mita.animMita.isHuman
                 ? mita.animMita.GetBoneTransform(HumanBodyBones.Head) : null;
@@ -371,19 +395,20 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
                 var bounds = renderer.bounds;
                 var center = bounds.center;
                 float candidateDistance = Vector3.Distance(camera.transform.position, center);
-                if (!TargetVisibility.WithinInteractionRange(candidateDistance, range) || candidateDistance >= distance) continue;
+                if (!TargetVisibility.WithinInteractionRange(candidateDistance, reach)) continue;
                 var origin = camera.transform.position;
                 var direction = camera.transform.forward;
                 var min = bounds.min;
                 var max = bounds.max;
-                if (!TargetVisibility.TryAimDistanceNearHead(new SpatialPoint(origin.x, origin.y, origin.z),
+                if (!TargetVisibility.TryAimPoint(new SpatialPoint(origin.x, origin.y, origin.z),
                     new SpatialPoint(direction.x, direction.y, direction.z),
                     new SpatialPoint(min.x, min.y, min.z), new SpatialPoint(max.x, max.y, max.z),
                     head != null ? new SpatialPoint(head.position.x, head.position.y, head.position.z) : null,
-                    out float aimDistance)) continue;
-                // Test the aimed surface, not the model's center below a close-up face.
-                if (!HasClearView(camera, mita, origin + direction * aimDistance)) continue;
+                    padding, out var point, out bool direct)) continue;
+                if (chosenDirect && !direct || direct == chosenDirect && candidateDistance >= distance) continue;
+                if (!HasClearView(camera, mita, new Vector3(point.X, point.Y, point.Z))) continue;
                 visible = true;
+                chosenDirect = direct;
                 distance = candidateDistance;
                 chosen = new TargetMatch(mita, head != null ? head : model, renderer, head != null, camera);
             }
@@ -433,7 +458,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
 
     private void OpenComposer()
     {
-        if (native.StoryBusy || historyOpen) return;
+        if (native.StoryBusy || native.IsPaused || native.HasActiveTurn || historyOpen) return;
         var camera = Camera.main;
         var chosenPlayer = camera != null ? FindPlayer(camera) : null;
         var match = camera != null && chosenPlayer != null ? FindTarget(camera, true) : null;
@@ -457,6 +482,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         CaptureContext("conversation-open");
     }
 
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
     private ConversationMemoryStore GetOrLoadMemoryStore()
     {
         memoryStore ??= new ConversationMemoryStore(
@@ -484,6 +510,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
         CaptureContextSnapshot(trigger, logDiagnostic: true);
     }
 
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
     private GameContextSnapshot CaptureContextSnapshot(string trigger, bool logDiagnostic)
     {
         try
@@ -819,6 +846,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
 
     private void ResetBinding(bool restoreCursor = true)
     {
+        hover.Clear();
         CancelVoice();
         CloseComposer("binding-reset", restoreCursor);
         if (historyOpen) CloseHistory();
@@ -855,6 +883,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
 
     private void OpenHistory()
     {
+        hover.Show(null);
         historyOpen = true;
         historyStartIndex = -1;
         var player = boundPlayer ?? FindActivePlayer();
@@ -1254,6 +1283,7 @@ public sealed class MitaAITestBehaviour : MonoBehaviour
     public void OnApplicationQuit() { CancelActiveAiRequest(); ShutdownVoice(); ResetBinding(); native.Reset(); aiClient.ResetHistory(clearSessionHistory: true); inputLease.DiscardCursorRecovery(); }
     public void OnApplicationFocus(bool focused)
     {
+        if (!focused) hover.Show(null);
         if (!focused) voicePlayback.Tick(true, native.StoryBusy);
         if (!focused && composer.IsOpen)
         {
